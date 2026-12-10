@@ -77,8 +77,7 @@ def toggle(s: State, id: UUID): Unit = s.open := (if (s.open.v.contains(id)) s.o
 def clear(s: State, props: Props): Unit = { s.q := ""; s.cat := None; s.tagSel := Nil; s.status := ""; search(s, props) }
 
 def copyLink(props: Props, e: EntryDto): Unit =
-  dom.window.navigator.clipboard.writeText(dom.window.location.origin + Paths.entry(props.slug, e.id)).toFuture
-    .foreach(_ => Toasts.show("リンクをコピーしました"))
+  Dom.copy(dom.window.location.origin + Paths.entry(props.slug, e.id), "リンクをコピーしました")
 
 def canEdit(s: State) = s.db.mapC(_.exists(d => Role.atLeast(d.role, Role.Editor)))
 def canManage(s: State) = s.db.mapC(_.exists(d => Role.atLeast(d.role, Role.Manager)))
@@ -144,6 +143,7 @@ def embedded: Boolean = Router.query.v.get("embed").contains("1")
               <div v-if="!isOpen(s, e.id).v" class="muted small preview">{{ e.answer }}</div>
             </div>
             <span v-if="e.status == EntryStatus.Draft" class="badge st-draft">下書き</span>
+            <button class="ghost small copy" @click.stop="Dom.copy(e.answer, &quot;回答をコピーしました&quot;)">回答をコピー</button>
             <span class="muted small">{{ if (isOpen(s, e.id).v) "▴" else "▾" }}</span>
           </div>
           <div v-if="isOpen(s, e.id)" class="a">
@@ -180,6 +180,7 @@ def embedded: Boolean = Router.query.v.get("embed").contains("1")
 .group h3 { margin: 1rem 0 .4rem; }
 .qa { margin-bottom: .6rem; padding: .7rem .9rem; }
 .q { cursor: pointer; align-items: flex-start; }
+.q .copy { flex-shrink: 0; }
 .mark { flex: none; width: 1.6rem; height: 1.6rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
   font-weight: 800; font-size: .85rem; background: var(--surface); border: 2px solid var(--accent); color: var(--accent); }
 .mark.ans { background: var(--accent); color: #fff; }
