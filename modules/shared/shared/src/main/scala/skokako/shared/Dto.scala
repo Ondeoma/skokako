@@ -62,8 +62,10 @@ final case class AuditDto(id: Long,
                           target: Option[String],
                           detail: Json) derives Encoder.AsObject, Decoder
 
-/** 画面の初期設定. publicUrl は本来の URL（独自のドメインで開いたときに、ログインはこちらで行う）. */
-/** 画面の初期設定. sso は IdP（sruru）の issuer と、このサービスの client_id（ゲストのときに sruru のアカウントを確かめる）. */
+/**
+ * 画面の初期設定. publicUrl は本来の URL（独自のドメインで開いたときに、ログインはこちらで行う）.
+ * sso は IdP（sruru）の issuer と、このサービスの client_id（ゲストのときに sruru のアカウントを確かめる）.
+ */
 final case class ClientConfigDto(devLogin: Boolean,
                                  version: String,
                                  publicUrl: String,
@@ -121,7 +123,6 @@ object Role {
 object PrincipalKind {
   val User = "user"
   val Group = "group"
-  val all: List[String] = List(User, Group)
 }
 
 /** QA の状態. published（公開. 見られる人全員に出る）・draft（下書き. 編集できる人だけ）. */
@@ -173,7 +174,7 @@ final case class UpdateDatabaseReq(name: Option[String] = None,
                                    access: Option[List[AccessReq]] = None,
                                    domains: Option[List[String]] = None) derives Encoder.AsObject, Decoder
 
-/** 分類（qa-manager の「システム」. 対象の製品・サービスなど）. count は見られる QA の数. */
+/** 分類（対象の製品・サービスなど）. count は見られる QA の数. */
 final case class CategoryDto(id: UUID, name: String, sort: Int, count: Int = 0) derives Encoder.AsObject, Decoder
 
 final case class CategoryReq(name: String, sort: Option[Int] = None) derives Encoder.AsObject, Decoder
@@ -225,7 +226,7 @@ final case class RevisionDto(id: Long,
 
 final case class ImportErrorDto(row: Int, message: String) derives Encoder.AsObject, Decoder
 
-/** 取り込みの結果. dryRun なら確かめただけで、何も変えていない. */
+/** 取り込みの結果. skipped は今と同じ中身で書き換えなかった行. dryRun なら確かめただけで、何も変えていない. */
 final case class ImportResultDto(created: Int,
                                  updated: Int,
                                  skipped: Int,
@@ -248,25 +249,15 @@ object Slug {
   def valid(s: String): Boolean = s.length >= 2 && Re.matches(s) && !Reserved.contains(s)
 }
 
+/** UUID の読み取り（サーバーと画面で同じもの. 読めなければ None）. */
+object Uuids {
+  def parse(s: String): Option[UUID] = scala.util.Try(UUID.fromString(s.trim)).toOption
+}
+
 /** 色（#rrggbb）. */
 object Colors {
   private val Re = "^#[0-9a-fA-F]{6}$".r
   val palette: List[String] =
     List("#2E6FBF", "#1F8A84", "#33B679", "#E3A23A", "#E58A4E", "#D9534F", "#8E6CC8", "#6B7F93")
   def valid(s: String): Boolean = Re.matches(s)
-}
-
-object Html {
-  def escape(s: String): String = {
-    val b = new StringBuilder(s.length + 16)
-    s.foreach {
-      case '<' => b.append("&lt;")
-      case '>' => b.append("&gt;")
-      case '&' => b.append("&amp;")
-      case '"' => b.append("&quot;")
-      case '\'' => b.append("&#39;")
-      case c => b.append(c)
-    }
-    b.toString
-  }
 }

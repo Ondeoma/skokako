@@ -2,7 +2,6 @@
 import skokako.web.*
 import skokako.web.parts.*
 import io.circe.syntax.*
-import org.scalajs.dom
 import skokako.shared.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
@@ -39,8 +38,7 @@ def revoke(s: State, k: ApiKeyDto): Unit =
   }
 
 
-def origin: String = dom.window.location.origin
-def mcpCommand(s: State) = s.created.mapC(k => s"claude mcp add --transport http skokako $origin/mcp --header \"Authorization: Bearer ${k.getOrElse("<APIキー>")}\"")
+def mcpCommand(s: State) = s.created.mapC(k => s"claude mcp add --transport http skokako ${Store.origin}/mcp --header \"Authorization: Bearer ${k.getOrElse("<APIキー>")}\"")
 def via(k: ApiKeyDto): String = k.client.fold("")(c => s"（$c 連携）")
 </script>
 
@@ -107,7 +105,7 @@ def via(k: ApiKeyDto): String = k.client.fold("")(c => s"（$c 連携）")
           </tbody>
         </table>
       </div>
-      <p class="small muted">MCP のエンドポイント: <code>{{ origin }}/mcp</code>（Streamable HTTP）。REST API の一覧は <a href="/api/endpoints" target="_blank">/api/endpoints</a>。</p>
+      <p class="small muted">MCP のエンドポイント: <code>{{ Store.origin }}/mcp</code>（Streamable HTTP）。REST API の一覧は <a href="/api/endpoints" target="_blank">/api/endpoints</a>。</p>
     </section>
   </div>
 </template>

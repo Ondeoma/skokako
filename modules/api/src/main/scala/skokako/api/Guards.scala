@@ -26,10 +26,16 @@ object Guards {
   /** 状態を変えない要求のメソッド（CSRF の確認・参照専用のキーの確認で使う）。 */
   val SafeMethods: Set[Method] = Set(Method.GET, Method.HEAD, Method.OPTIONS)
 
-  /** QA の画面（/d/…?embed=1）は、ほかのサイト（社内のポータルなど）に iframe で埋め込めるようにする。 */
+  /**
+   * QA を探す画面（/d/{slug}?embed=1）だけは、ほかのサイト（社内のポータルなど）に iframe で埋め込めるようにする。
+   * 設定・QA の編集などの画面（/d/{slug}/…）は埋め込ませない（同じ登録ドメインのページからのクリックジャッキングを防ぐ）。
+   */
   def embeddable(req: Request[IO]): Boolean =
-    SafeMethods.contains(req.method) && req.pathInfo.segments.headOption.exists(_.decoded() == "d") &&
-      req.params.get("embed").contains("1")
+    SafeMethods.contains(req.method) && req.params.get("embed").contains("1") &&
+      (req.pathInfo.segments.map(_.decoded()).toList match {
+        case "d" :: _ :: Nil => true
+        case _ => false
+      })
 
   def apply(app: HttpRoutes[IO], cfg: ApiConfig): HttpRoutes[IO] = {
     val https = cfg.publicUrl.startsWith("https://")
@@ -37,7 +43,8 @@ object Guards {
     val csrf = Csrf.Policy(cfg.publicUrl, devLocalhost = cfg.devLogin).copy(safeMethods = Csrf.SafeWithOptions)
     /*
      * すべての応答に付けるセキュリティのヘッダー（応答が自分で付けたものは残す）。iframe に入れさせない（クリックジャッキング）。
-     * ただし QA の画面の埋め込み（embed）は、どのサイトにも埋め込めるようにする（Cookie は SameSite=Lax なので、別のサイトの iframe の中ではログインしていない扱いになる）。
+     * ただし QA を探す画面の埋め込み（embed）は、どのサイトにも埋め込めるようにする（Cookie は SameSite=Lax なので、別のサイトの iframe の中ではログインしていない扱いになる。
+     * 同じサイトの iframe ではログインしたままになるので、埋め込みの画面では編集・設定のボタンを出さない）。
      */
     val policy = SecurityHeaders.Policy(
       hsts = SecurityHeaders.hsts(https),

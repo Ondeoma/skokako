@@ -23,7 +23,6 @@ final case class AppConfig(port: Int,
                            oidc: Option[OidcConfig],
                            api: ApiConfig,
                            staticDir: Option[String],
-                           appSecret: String,
                            nodeId: String)
 
 object Main extends IOApp.Simple {
@@ -54,10 +53,12 @@ object Main extends IOApp.Simple {
         lock = new JobLock(xa, cfg.nodeId)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         sess = new SessionAuth(users, cfg.api)
-        svc = new QaService(qa, activity)
+        svc = new QaService(qa, activity, cfg.api)
+        guests = new GuestLimit(cfg.api)
+        sheets <- Resource.eval(SheetRoutes(svc, sess, guests))
         _ <- Resource.eval(startupNotes(cfg))
         // 掃除（リースを取った1ノードだけ）
-        _ <- purgeLoop(users, activity, lock).background
+        _ <- purgeLoop(users, qa, activity, lock).background
         rest =
           // ロードバランサー用のヘルスチェック。DB（プライマリ）に書けない状態なら 503
           // （例外の文〈接続先のホストなど〉は外に出さず、ログにだけ残す）
@@ -67,8 +68,9 @@ object Main extends IOApp.Simple {
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
             new AuthRoutes(oidc, cfg.oidc.map(o => (o.issuer, o.clientId)), users, activity, sess, cfg.api).routes <+>
-            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
-            new QaRoutes(svc, users, sess).routes <+>
+            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess, svc.canPickPrincipals).routes <+>
+            new QaRoutes(svc, users, sess, cfg.api, guests).routes <+>
+            sheets.routes <+>
             new OAuthRoutes(
               new sbirds.oauth.OAuthKeyStore(xa, revokeOnReuse = true),
               activity,
@@ -81,8 +83,9 @@ object Main extends IOApp.Simple {
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(app)(app <+>
             _))
         httpApp <- HttpTelemetry(
+          // ゲストの検索・書き出しなどは、認証を確かめた後で GuestLimit が数える
           Guards.recovered(Guards(
-            RateLimits(all, cfg.api.rateLimit, cfg.api.rateLimitSearch, cfg.api.cookieName),
+            sbirds.http.RateLimit.standard(all, cfg.api.rateLimit, ErrorCode.TooManyRequests)(),
             cfg.api
           ).orNotFound),
           List("/api", "/auth", "/mcp", "/oauth"),
@@ -125,10 +128,10 @@ object Main extends IOApp.Simple {
       cfg.oidc.isEmpty
     )(sbirds.observe.Log.println("[skokako] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください"))
 
-  /** 期限切れのセッション・古い監査ログを消す（1ノードだけ）。 */
-  private def purgeLoop(users: UserStore, activity: ActivityStore, lock: JobLock): IO[Unit] =
+  /** 期限切れのセッション・古い監査ログ・古い QA の変更の履歴（QA ごとに新しい 100 件を残す）を消す（1ノードだけ）。 */
+  private def purgeLoop(users: UserStore, qa: QaStore, activity: ActivityStore, lock: JobLock): IO[Unit] =
     Periodic.run(10.minutes, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> activity.purgeAudit(730).void
+      IO.realTimeInstant.flatMap(users.purgeExpired) *> activity.purgeAudit(730).void *> qa.purgeRevisions(100).void
     ))
 
   /** ビルド済みの画面の配信。存在しないパスは index.html（SPA）。CSP は index.html の中身（インラインのスクリプトのハッシュ）から起動時に作る。 */

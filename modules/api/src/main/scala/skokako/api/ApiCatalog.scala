@@ -6,22 +6,22 @@ object ApiCatalog {
   private val Db = "/api/databases/{slug}"
   val all: List[Endpoint] = List(
     Endpoint("GET", "/api/me", "自分の情報"),
-    Endpoint("GET", "/api/users?q=", "ユーザーを探す（公開範囲の相手の候補）"),
-    Endpoint("GET", "/api/groups?q=", "IdP のグループを探す（公開範囲の相手の候補. ログインした人の所属から）"),
+    Endpoint("GET", "/api/users?q=", "ユーザーを探す（公開範囲の相手の候補. 画面から、データベースの管理者だけ）"),
+    Endpoint("GET", "/api/groups?q=", "IdP のグループを探す（公開範囲の相手の候補. 画面から、データベースの管理者だけ）"),
     Endpoint("GET", "/api/site", "開いているドメインに結び付いたデータベース"),
     Endpoint("GET", "/api/databases", "見られる QA データベースの一覧（role は自分の役割）"),
     Endpoint(
       "POST",
       "/api/databases",
-      "データベースを作る {name, slug, description?, visibility?: public|login|restricted}（管理者）"
+      "データベースを作る {name, slug, description?, visibility?: public|login|restricted}（管理者. 画面か admin スコープのキー）"
     ),
     Endpoint("GET", Db, "データベースの概要"),
-    Endpoint("DELETE", Db, "データベースを QA ごと削除する（データベースの管理者）"),
+    Endpoint("DELETE", Db, "データベースを QA ごと削除する（データベースの管理者. 画面か admin スコープのキー）"),
     Endpoint("GET", s"$Db/settings", "設定（公開範囲の相手・ドメイン. データベースの管理者）"),
     Endpoint(
       "PATCH",
       s"$Db/settings",
-      "設定を変える {name?, slug?, description?, visibility?, access?: [{kind: user|group, principal: ユーザーの ID かグループの名前, role: viewer|editor|manager}]（全体を置き換え）, domains?: [ホスト名]}"
+      "設定を変える {name?, slug?, description?, visibility?, access?: [{kind: user|group, principal: ユーザーの ID かグループの名前, role: viewer|editor|manager}]（全体を置き換え）, domains?: [ホスト名]}（データベースの管理者. 画面か admin スコープのキー）"
     ),
     Endpoint(
       "GET",
@@ -51,7 +51,7 @@ object ApiCatalog {
     Endpoint("DELETE", s"$Db/entries/{id}", "QA を削除する"),
     Endpoint("GET", s"$Db/entries/{id}/revisions", "QA の変更の履歴（編集者）"),
     Endpoint("GET", s"$Db/export.xlsx", "QA を Excel で書き出す（export.csv なら CSV）"),
-    Endpoint("POST", s"$Db/import?dryRun=true", "Excel・CSV を取り込む（本文はファイルそのもの. 番号が同じ QA は書き換える. 編集者）"),
+    Endpoint("POST", s"$Db/import?dryRun=true", "Excel・CSV を取り込む（本文はファイルそのもの. 番号が同じ QA は書き換える. 表に無い列の項目は今の値を残す. 編集者）"),
     Endpoint("GET", "/api/admin/users", "ユーザーの一覧（管理者）"),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える {isAdmin?, disabled?}（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）")

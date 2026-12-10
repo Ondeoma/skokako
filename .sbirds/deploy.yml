@@ -7,4 +7,3 @@ preview:
   postgres: true
   env:
     DEV_LOGIN: "true"
-    APP_SECRET: "${random}"

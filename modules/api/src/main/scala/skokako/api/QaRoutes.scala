@@ -3,20 +3,24 @@ package skokako.api
 import cats.effect.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import org.http4s.headers.{`Content-Disposition`, `Content-Type`, Host}
+import org.http4s.headers.Host
 import org.typelevel.ci.CIString
 import skokako.core.*
 import skokako.db.*
 import skokako.shared.*
 
-import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 /**
- * QA データベース・分類・タグ・QA・検索・取り込みと書き出し.
- * 見るだけの経路（一覧・検索・QA・書き出し）は、ログインしていない人（ゲスト）にも公開範囲に応じて開く.
+ * QA データベース・分類・タグ・QA・検索（取り込みと書き出しは SheetRoutes）.
+ * 見るだけの経路（一覧・検索・QA）は、ログインしていない人（ゲスト）にも公開範囲に応じて開く.
  */
-final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth) extends RouteSupport {
+final class QaRoutes(svc: QaService,
+                     users: UserStore,
+                     val sessions: SessionAuth,
+                     cfg: ApiConfig,
+                     protected val guests: GuestLimit)
+  extends GuestRoutes {
 
   private object DbSeg {
     def unapply(s: String): Option[String] = Some(s.toLowerCase).filter(Slug.valid)
@@ -48,44 +52,46 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
     case req @ DELETE -> Root / "api" / "databases" / DbSeg(db) / "entries" / UuidVar(id) => deleteEntry(req, db, id)
     case req @ GET -> Root / "api" / "databases" / DbSeg(db) / "entries" / UuidVar(id) / "revisions" =>
       getRevisions(req, db, id)
-    case req @ GET -> Root / "api" / "databases" / DbSeg(db) / "export.xlsx" => getExport(req, db, csv = false)
-    case req @ GET -> Root / "api" / "databases" / DbSeg(db) / "export.csv" => getExport(req, db, csv = true)
-    case req @ POST -> Root / "api" / "databases" / DbSeg(db) / "import" => postImport(req, db)
   }
 
-  /** ログインしていてもいなくてもよい経路. */
-  private def viewer(req: Request[IO])(f: Option[AuthSession] => IO[Response[IO]]): IO[Response[IO]] =
-    sessions.fromRequest(req).flatMap(f)
+  /** 前段のプロキシが付けた X-Forwarded-Host は、信じるプロキシ（TRUSTED_PROXIES）から来たときだけ使う. */
+  private def fromTrustedProxy(req: Request[IO]): Boolean =
+    req.remote.exists(r => cfg.rateLimit.trustedProxies.exists(_.contains(r.host)))
 
   private def getSite(req: Request[IO]): IO[Response[IO]] = {
-    // 前段のプロキシが付けた X-Forwarded-Host を優先する
-    val host = req.headers.get(CIString("X-Forwarded-Host")).map(_.head.value.split(',').head)
-      .orElse(req.headers.get[Host].map(_.host))
+    val forwarded = Option.when(fromTrustedProxy(req))(
+      req.headers.get(CIString("X-Forwarded-Host")).map(_.head.value.split(',').head)
+    ).flatten
+    val host = forwarded.orElse(req.headers.get[Host].map(_.host))
     viewer(req)(who => svc.site(host, who).flatMap(Ok(_)))
   }
 
+  /** 公開範囲の相手を選ぶための候補. 画面から、データベースの管理者（かシステムの管理者）だけ. */
   private def getGroups(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ => users.groupNames(param(req, "q"), intParam(req, "limit", 50, 200)).flatMap(Ok(_)))
+    authed(req)(s =>
+      svc.canPickPrincipals(s).ifM(
+        users.groupNames(param(req, "q"), intParam(req, "limit", 50, 200)).flatMap(Ok(_)),
+        err(ErrorCode.DatabaseManagerOnly)
+      )
+    )
 
   private def getDatabases(req: Request[IO]): IO[Response[IO]] =
     viewer(req)(who => svc.list(who).flatMap(Ok(_)))
 
   private def postDatabase(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(s => body[CreateDatabaseReq](req)(r => respond(svc.create(r, s))(Created(_))))
+    manage(req)(s => body[CreateDatabaseReq](req)(r => respond(svc.create(r, s))(Created(_))))
 
   private def getDatabase(req: Request[IO], db: String): IO[Response[IO]] =
-    viewer(req)(who =>
-      okJson(svc.list(who).map(_.find(_.slug == db).toRight(sbirds.shared.AppError(ErrorCode.DatabaseNotFound, None))))
-    )
+    viewer(req)(who => okJson(svc.database(db, who)))
 
   private def deleteDatabase(req: Request[IO], db: String): IO[Response[IO]] =
-    authed(req)(s => respond(svc.delete(db, s))(_ => NoContent()))
+    manage(req)(s => respond(svc.delete(db, s))(_ => NoContent()))
 
   private def getSettings(req: Request[IO], db: String): IO[Response[IO]] =
     authed(req)(s => okJson(svc.settings(db, s)))
 
   private def patchSettings(req: Request[IO], db: String): IO[Response[IO]] =
-    authed(req)(s => body[UpdateDatabaseReq](req)(r => okJson(svc.update(db, r, s))))
+    manage(req)(s => body[UpdateDatabaseReq](req)(r => okJson(svc.update(db, r, s))))
 
   private def getCategories(req: Request[IO], db: String): IO[Response[IO]] =
     viewer(req)(who => okJson(svc.categories(db, who)))
@@ -113,16 +119,16 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
 
   /** クエリの UUID の並び（category=…&category=… か、カンマ区切り）. */
   private def uuids(req: Request[IO], k: String): List[UUID] =
-    req.multiParams.getOrElse(k, Nil).flatMap(_.split(',')).flatMap(s =>
-      scala.util.Try(UUID.fromString(s.trim)).toOption
-    )
-      .toList.distinct.take(50)
+    req.multiParams.getOrElse(k, Nil).flatMap(_.split(',')).flatMap(Uuids.parse).toList.distinct.take(50)
 
   private def getSearchAll(req: Request[IO]): IO[Response[IO]] =
-    viewer(req)(who => svc.searchAll(who, param(req, "q").getOrElse(""), intParam(req, "limit", 10, 50)).flatMap(Ok(_)))
+    viewer(req, heavy = true)(who =>
+      svc.searchAll(who, param(req, "q").getOrElse(""), intParam(req, "limit", 10, 50)).flatMap(Ok(_))
+    )
 
   private def getSearch(req: Request[IO], db: String): IO[Response[IO]] =
-    viewer(req)(who =>
+    viewer(req, heavy = true) { who =>
+      val max = if who.isEmpty then svc.GuestMaxLimit else 1000
       okJson(svc.search(
         db,
         who,
@@ -130,9 +136,9 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
         uuids(req, "category"),
         uuids(req, "tag"),
         param(req, "status").filter(EntryStatus.all.contains),
-        intParam(req, "limit", 200, 1000)
+        math.min(intParam(req, "limit", 200, 1000), max)
       ))
-    )
+    }
 
   private def postEntry(req: Request[IO], db: String): IO[Response[IO]] =
     authed(req)(s => body[SaveEntryReq](req)(r => respond(svc.createEntry(db, r, s))(Created(_))))
@@ -148,42 +154,4 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
 
   private def getRevisions(req: Request[IO], db: String, id: UUID): IO[Response[IO]] =
     authed(req)(s => okJson(svc.revisions(db, id, s)))
-
-  private def getExport(req: Request[IO], db: String, csv: Boolean): IO[Response[IO]] =
-    viewer(req)(who =>
-      respond(svc.exportRows(db, who)) { case (o, rows) =>
-        val date = java.time.LocalDate.now().toString
-        val name = s"${o.db.slug}-$date.${if csv then "csv" else "xlsx"}"
-        val (bytes, ct) =
-          if csv then
-            (Csv.render(rows).getBytes(StandardCharsets.UTF_8), `Content-Type`(MediaType.text.csv, Charset.`UTF-8`))
-          else
-            (
-              Xlsx.write(o.db.name.take(31).replaceAll("[\\\\/*?:\\[\\]]", "_"), rows),
-              `Content-Type`(MediaType.unsafeParse("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-            )
-        // 本文はバイト列のまま（JSON の符号化を通さない）
-        IO.pure(Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(bytes)).putHeaders(
-          ct,
-          `Content-Disposition`("attachment", Map(CIString("filename") -> name))
-        ))
-      }
-    )
-
-  /** 本文はファイルそのもの（Excel か CSV. 中身で見分ける）. dryRun=true なら確かめるだけ. */
-  private def postImport(req: Request[IO], db: String): IO[Response[IO]] =
-    authed(req)(s =>
-      req.body.compile.to(Array).flatMap { bytes =>
-        val rows =
-          if Xlsx.looksLike(bytes) then Xlsx.read(bytes, Sheet.MaxRows).toEither
-          else
-            scala.util.Try(new String(bytes, StandardCharsets.UTF_8)).toEither.flatMap(t =>
-              if t.contains('\u0000') then Left(new IllegalArgumentException("binary")) else Right(Csv.parse(t))
-            )
-        rows match {
-          case Left(_) => err(ErrorCode.ImportFileInvalid)
-          case Right(rs) => okJson(svc.importRows(db, rs, param(req, "dryRun").contains("true"), s))
-        }
-      }
-    )
 }

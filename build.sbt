@@ -116,7 +116,7 @@ lazy val api = (project in file("modules/api"))
       "org.http4s" %% "http4s-dsl" % http4sV,
       "org.http4s" %% "http4s-circe" % http4sV,
       "org.http4s" %% "http4s-server" % http4sV,
-      // QA の取り込み・書き出し（Excel. qa-manager の書き出しもそのまま読める）
+      // QA の取り込み・書き出し（Excel）
       "org.apache.poi" % "poi-ooxml" % "5.4.1"
     )
   )

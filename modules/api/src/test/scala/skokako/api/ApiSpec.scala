@@ -23,14 +23,20 @@ class ApiSpec extends DbSuite {
 
   private final case class Env(app: HttpApp[IO], users: UserStore)
 
-  private def env(xa: doobie.Transactor[IO]): Env = {
+  private def env(xa: doobie.Transactor[IO], c: ApiConfig = cfg): Env = {
+    import cats.effect.unsafe.implicits.global
     val users = new UserStore(xa)
     val activity = new ActivityStore(xa)
-    val sess = new SessionAuth(users, cfg)
-    val rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
-      new QaRoutes(new QaService(new QaStore(xa), activity), users, sess).routes
-    Env((rest <+> new McpRoutes(rest, sess, cfg.publicUrl).routes).orNotFound, users)
+    val sess = new SessionAuth(users, c)
+    val svc = new QaService(new QaStore(xa), activity, c)
+    val guests = new GuestLimit(c)
+    val rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess, svc.canPickPrincipals).routes <+>
+      new QaRoutes(svc, users, sess, c, guests).routes <+> SheetRoutes(svc, sess, guests).unsafeRunSync().routes
+    Env((rest <+> new McpRoutes(rest, sess, c.publicUrl).routes).orNotFound, users)
   }
+
+  /** データベースの作成・設定の変更・削除に使うキー（admin スコープ付き）. */
+  private val AdminScopes = List("read", "write", "admin")
 
   private def key(e: Env, u: User, scopes: List[String] = List("read", "write")): IO[String] = {
     val (k, prefix) = ApiKeys.generate()
@@ -61,7 +67,7 @@ class ApiSpec extends DbSuite {
     val e = env(xa)
     val (pub, inner, lim) = (slug(), slug(), slug())
     for {
-      a <- admin(e, "管理者"); ka <- key(e, a)
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes)
       v <- newUser(e.users, "見る人"); kv <- key(e, v)
       o <- newUser(e.users, "ほかの人"); ko <- key(e, o)
       _ <- List(pub -> "public", inner -> "login", lim -> "restricted").traverse_((s, vis) =>
@@ -120,7 +126,7 @@ class ApiSpec extends DbSuite {
     val e = env(xa)
     val s = slug()
     for {
-      a <- admin(e, "管理者"); ka <- key(e, a)
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes)
       ed <- newUser(e.users, "編集者"); ke <- key(e, ed)
       _ <- call(
         e,
@@ -195,6 +201,7 @@ class ApiSpec extends DbSuite {
       ).map(_._2.as[SearchResultDto].toOption.get) // 精算方法
       _ = assertEquals(g2.exact.map(_.id), List(id))
       _ = assertEquals(g2.exact.head.internalNote, None)
+      _ = assertEquals(g2.exact.head.updatedBy, None) // ゲストには、最後に変えた人を出さない
       all <- call(e, Method.GET, s"/api/databases/$s/search", None).map(_._2.as[SearchResultDto].toOption.get)
       _ = assertEquals(all.total, 1) // 下書きはゲストに出さない
       cross <- call(e, Method.GET, "/api/search?q=%E7%B2%BE%E7%AE%97%E6%96%B9%E6%B3%95", None)
@@ -207,6 +214,7 @@ class ApiSpec extends DbSuite {
         Some(ke)
       ).map(_._2.as[SearchResultDto].toOption.get)
       _ = assertEquals(byEditor.exact.map(x => (x.id, x.internalNote)), List((id, Some("経理の担当は田中"))))
+      _ = assertEquals(byEditor.exact.head.updatedBy.map(_.name), Some("編集者"))
       _ <- call(
         e,
         Method.PUT,
@@ -233,7 +241,7 @@ class ApiSpec extends DbSuite {
         Uri.unsafeFromString(s"/api/databases/$s/export.xlsx")
       ).putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, ke))))
       bytes <- xlsx.body.compile.to(Array)
-      _ = assertEquals(Xlsx.read(bytes, 100).get.head.take(3), List("番号", "分類", "質問1"))
+      _ = assertEquals(Xlsx.read(bytes, 100, 200).toOption.get.head.take(3), List("番号", "分類", "質問1"))
       // 取り込み: まず確かめるだけ、誤りがあれば何も変えない
       file = "番号,質問1,回答,タグ1\r\n1,交通費は？,取り込みで変えた,経費\r\n,新しい質問,新しい回答,\r\n"
       dry <- send(e, upload(s"/api/databases/$s/import?dryRun=true", file), Some(ke))
@@ -253,7 +261,7 @@ class ApiSpec extends DbSuite {
     val (s1, s2) = (slug(), slug())
     val host = s"$s1.example.com"
     for {
-      a <- admin(e, "管理者"); ka <- key(e, a)
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes)
       _ <- List(s1, s2).traverse_(s =>
         call(
           e,
@@ -315,7 +323,7 @@ class ApiSpec extends DbSuite {
         )
       }
     for {
-      a <- admin(e, "管理者"); ka <- key(e, a); kr <- key(e, a, List("read"))
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes); kr <- key(e, a, List("read"))
       _ <- call(
         e,
         Method.POST,
@@ -350,6 +358,147 @@ class ApiSpec extends DbSuite {
       ro <-
         tool(kr, "create_qa", Json.obj("database" -> s.asJson, "questions" -> List("q").asJson, "answer" -> "a".asJson))
       _ = assert(ro._1, ro._2)
+      _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
+    } yield ()
+  }
+
+  /** IP を持つ要求（回数の制限で数えるため）. */
+  private def fromIp(r: Request[IO], addr: String): Request[IO] = {
+    import com.comcast.ip4s.*
+    r.withAttribute(
+      Request.Keys.ConnectionInfo,
+      Request.Connection(
+        SocketAddress(ipv4"10.0.0.2", port"8080"),
+        SocketAddress(IpAddress.fromString(addr).get, port"50000"),
+        false
+      )
+    )
+  }
+
+  withDb("ゲストの回数の制限: でたらめな Cookie・Authorization を付けても、ゲストとして数える") { xa =>
+    val e = env(xa, cfg.copy(rateLimitSearch = 2))
+    val s = slug()
+    def search(r: Request[IO] => Request[IO]) =
+      e.app.run(fromIp(r(Request[IO](Method.GET, Uri.unsafeFromString(s"/api/databases/$s/search"))), "203.0.113.20"))
+        .map(_.status)
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes); k <- key(e, a)
+      _ <- call(
+        e,
+        Method.POST,
+        "/api/databases",
+        Some(ka),
+        Some(Json.obj("name" -> s.asJson, "slug" -> s.asJson, "visibility" -> "public".asJson))
+      )
+      rs <- List[Request[IO] => Request[IO]](
+        identity,
+        _.addCookie(cfg.cookieName, "x"),
+        _.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, "skokako_bogus")))
+      ).traverse(search)
+      _ = assertEquals(rs, List(Status.Ok, Status.Ok, Status.TooManyRequests))
+      // 認証できた要求は数えない
+      logged <- List.fill(3)(search(_.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, k))))).sequence
+      _ = assert(logged.forall(_ == Status.Ok), logged)
+      _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
+    } yield ()
+  }
+
+  withDb("管理の操作: write のキーでは、データベースの作成・設定の変更・削除ができない。管理者でも admin スコープの無いキーは全データベースの manager にならない") { xa =>
+    val e = env(xa)
+    val (mine, other) = (slug(), slug())
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes); kw <- key(e, a)
+      o <- newUser(e.users, "作った人")
+      _ <- e.users.update(o.id, Some(true), None)
+      ko <- key(e, o, AdminScopes)
+      _ <- call(e, Method.POST, "/api/databases", Some(ka), Some(Json.obj("name" -> "x".asJson, "slug" -> mine.asJson)))
+        .map(r => assertEquals(r._1, Status.Created))
+      _ <-
+        call(e, Method.POST, "/api/databases", Some(ko), Some(Json.obj("name" -> "y".asJson, "slug" -> other.asJson)))
+      _ <-
+        call(e, Method.POST, "/api/databases", Some(kw), Some(Json.obj("name" -> "z".asJson, "slug" -> slug().asJson)))
+          .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-1024")))
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$mine/settings",
+        Some(kw),
+        Some(Json.obj("visibility" -> "public".asJson))
+      ).map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-1024")))
+      _ <- call(e, Method.DELETE, s"/api/databases/$mine", Some(kw))
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-1024")))
+      // ほかの人が作った限定のデータベースは、admin スコープの無いキーでは見えない
+      _ <- call(e, Method.GET, s"/api/databases/$other", Some(kw)).map(r => assertEquals(r._1, Status.NotFound))
+      _ <- call(e, Method.GET, s"/api/databases/$other", Some(ka)).map(r => assertEquals(r._1, Status.Ok))
+      // 公開範囲の相手の候補（ユーザー・グループの一覧）は画面からだけ
+      _ <- call(e, Method.GET, "/api/users", Some(ka)).map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- call(e, Method.GET, "/api/groups", Some(ka)).map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- List(mine, other).traverse_(s => call(e, Method.DELETE, s"/api/databases/$s", Some(ka)))
+    } yield ()
+  }
+
+  withDb("取り込み: 編集者でなければ、ファイルを読む前に断る。下書きにだけ使う分類・タグはゲストに見せない") { xa =>
+    val e = env(xa)
+    val s = slug()
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes)
+      v <- newUser(e.users, "見る人"); kv <- key(e, v)
+      _ <- call(
+        e,
+        Method.POST,
+        "/api/databases",
+        Some(ka),
+        Some(Json.obj("name" -> s.asJson, "slug" -> s.asJson, "visibility" -> "public".asJson))
+      )
+      // 読めないファイルでも、まず権限で断る（400 ではなく 403）
+      _ <- send(e, upload(s"/api/databases/$s/import", "PK\u0003\u0004broken"), Some(kv))
+        .map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- send(e, upload(s"/api/databases/no-such-db/import", "x"), Some(kv)).map(r =>
+        assertEquals(r._1, Status.NotFound)
+      )
+      _ <- send(e, upload(s"/api/databases/$s/import", "PK\u0003\u0004broken"), Some(ka))
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-3001")))
+      _ <- send(e, upload(s"/api/databases/$s/import", "質問,回答,状態,分類,タグ\r\n秘密,まだ,下書き,未発表,社外秘\r\n"), Some(ka))
+        .map(r => assertEquals(r._1, Status.Ok, r._2.noSpaces))
+      cats <- call(e, Method.GET, s"/api/databases/$s/categories", None).map(_._2.asArray.get.size)
+      tags <- call(e, Method.GET, s"/api/databases/$s/tags", None).map(_._2.asArray.get.size)
+      _ = assertEquals((cats, tags), (0, 0))
+      edCats <- call(e, Method.GET, s"/api/databases/$s/categories", Some(ka)).map(_._2.asArray.get.size)
+      _ = assertEquals(edCats, 1)
+      _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
+    } yield ()
+  }
+
+  withDb("ドメイン: 本来のホストは結び付けられない。見られないデータベースは slug も出さない") { xa =>
+    val e = env(xa)
+    val s = slug()
+    val host = s"$s.example.com"
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a, AdminScopes)
+      _ <- call(e, Method.POST, "/api/databases", Some(ka), Some(Json.obj("name" -> s.asJson, "slug" -> s.asJson)))
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$s/settings",
+        Some(ka),
+        Some(Json.obj("domains" -> List("skokako.example.com").asJson))
+      ).map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2007")))
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$s/settings",
+        Some(ka),
+        Some(Json.obj("domains" -> List("localhost").asJson))
+      )
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2007")))
+      _ <-
+        call(e, Method.PATCH, s"/api/databases/$s/settings", Some(ka), Some(Json.obj("domains" -> List(host).asJson)))
+          .map(r => assertEquals(r._1, Status.Ok))
+      site <- send(e, Request[IO](Method.GET, uri"/api/site").putHeaders(org.http4s.headers.Host(host)), None)
+      _ = assertEquals(site._2.as[SiteDto], Right(SiteDto(None, None)))
+      // 信じるプロキシから来ていない X-Forwarded-Host は使わない
+      fwd <- send(e, Request[IO](Method.GET, uri"/api/site").putHeaders("X-Forwarded-Host" -> host), Some(ka))
+      _ = assertEquals(fwd._2.as[SiteDto], Right(SiteDto(None, None)))
       _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
     } yield ()
   }

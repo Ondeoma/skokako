@@ -46,4 +46,14 @@ class HardeningSpec extends FunSuite {
     // 信じないプロキシから来た X-Forwarded-For は読まない
     assertEquals(RateLimit.clientIp(req("203.0.113.5", "198.51.100.9"), proxy), Some("203.0.113.5"))
   }
+
+  test("Excel の読み取り: 行・列が上限を超えたら、黙って切らずに断る。壊れたファイルは読めない") {
+    val header = List("番号", "質問", "回答")
+    val rows = header :: (1 to 5).toList.map(i => List(i.toString, s"質問$i", s"回答$i"))
+    val bytes = Xlsx.write("t", rows)
+    assertEquals(Xlsx.read(bytes, 5, 10), Right(rows))
+    assertEquals(Xlsx.read(bytes, 4, 10), Left(skokako.core.ErrorCode.ImportTooManyRows))
+    assertEquals(Xlsx.read(bytes, 5, 2), Left(skokako.core.ErrorCode.ImportTooManyColumns))
+    assertEquals(Xlsx.read("PK\u0003\u0004broken".getBytes, 5, 10), Left(skokako.core.ErrorCode.ImportFileInvalid))
+  }
 }

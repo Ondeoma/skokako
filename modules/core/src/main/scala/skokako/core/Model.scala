@@ -2,9 +2,6 @@ package skokako.core
 
 import java.util.UUID
 
-/** UUID として読めれば Some（読めなければ None）。 */
-def uuidOpt(s: String): Option[UUID] = scala.util.Try(UUID.fromString(s.trim)).toOption
-
 /** APIキーのスコープ。 */
 enum Scope {
   case Read, Write, Admin
@@ -40,16 +37,12 @@ final case class Group(id: UUID, name: String)
 enum AuthVia {
   case Session
 
-  /** APIキー。scopes はキーのスコープ、client は OAuth で発行したキーのクライアント（skea など）、mcp は MCP 経由の呼び出し。 */
+  /** APIキー。scopes はキーのスコープ、client は OAuth で発行したキーのクライアント（skiwi・skakapo など）、mcp は MCP 経由の呼び出し。 */
   case ApiKey(
     id: UUID,
     scopes: Set[Scope],
     client: Option[String] = None,
     mcp: Boolean = false)
-
-  /** サーバーの中の処理。 */
-  case System(
-    kind: String)
 }
 
 /** 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。 */
@@ -62,18 +55,24 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
   }
 
   /** システム管理の操作ができるか（APIキーは admin スコープが必要）。 */
-  def canAdmin: Boolean = isAdmin &&
-    (via match {
-      case AuthVia.ApiKey(_, scopes, _, _) => scopes.contains(Scope.Admin)
-      case _ => true
-    })
+  def canAdmin: Boolean = isAdmin && hasAdminScope
+
+  /**
+   * データベースの管理の操作（作成・削除・公開範囲などの設定の変更）ができる手段か. Cookie のセッションか admin スコープのキーだけ
+   * （write のキー・OAuth の連携先・AI エージェント経由で、公開範囲を広げたり消したりさせない）.
+   */
+  def canManageDatabases: Boolean = hasAdminScope
+
+  private def hasAdminScope: Boolean = via match {
+    case AuthVia.ApiKey(_, scopes, _, _) => scopes.contains(Scope.Admin)
+    case _ => true
+  }
 
   def viaString: String = via match {
     case AuthVia.Session => "web"
     case AuthVia.ApiKey(_, _, _, true) => "mcp"
     case AuthVia.ApiKey(_, _, Some(_), _) => "app"
     case _: AuthVia.ApiKey => "api"
-    case AuthVia.System(k) => k
   }
 
   def isSession: Boolean = via == AuthVia.Session

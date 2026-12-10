@@ -2,34 +2,31 @@ package skokako.api
 
 import cats.effect.*
 import org.http4s.*
-import sbirds.http.RateLimit.Path
-import sbirds.http.RateLimitConfig
+import sbirds.http.{Errors, RateLimit}
+import sbirds.shared.AppError
 import skokako.core.ErrorCode
 
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * skokako の回数の制限（どの要求をどのカウンタで数えるか）.
- * 共通の数え方（/auth/…・/oauth/authorize は auth、/oauth/token・/oauth/revoke・/api/public/… は public の枠）は
- * sbirds-lib の RateLimit.standard. ここでは、skokako だけの違いを決める.
- * ログインしていない人（Cookie も API キーもない）の検索は、search（RATE_LIMIT_SEARCH）で数える（公開した QA の吸い出しを抑える）.
+ * ゲスト（認証できなかった要求）の、IP ごとの回数の制限. 公開した QA の吸い出しと、重い検索・書き出しの撃ち込みを抑える.
+ * 認証を確かめた後（QaRoutes・SheetRoutes の viewer の None の枝）で数えるので、でたらめな Cookie・Authorization を付けても外れない.
+ * 共通の数え方（/auth/…・/oauth/… など）は sbirds-lib の RateLimit.standard（Main で掛ける）.
+ *  - heavy（検索・まとめて探す・書き出し）: RATE_LIMIT_SEARCH（既定 60）.
+ *  - それ以外（一覧・QA・分類・タグ・ドメイン）: RATE_LIMIT_PUBLIC（既定 120）.
  */
-object RateLimits {
+final class GuestLimit(cfg: ApiConfig, clock: IO[FiniteDuration] = IO.realTime) {
 
-  private def anonymous(req: Request[IO], cookieName: String): Boolean =
-    req.headers.get[org.http4s.headers.Authorization].isEmpty && !req.cookies.exists(_.name == cookieName)
+  private val heavy = RateLimit.counter(cfg.rateLimit.perNode(cfg.rateLimitSearch), clock)
+  private val light = RateLimit.counter(cfg.rateLimit.perNode(cfg.rateLimit.publicPerMinute), clock)
 
-  def apply(routes: HttpRoutes[IO],
-            cfg: RateLimitConfig,
-            searchPerMinute: Int,
-            cookieName: String,
-            clock: IO[FiniteDuration] = IO.realTime): HttpRoutes[IO] =
-    sbirds.http.RateLimit.standard(routes, cfg, ErrorCode.TooManyRequests, clock) { b =>
-      val search = b.counter(searchPerMinute)
-      {
-        case req @ Path("api" :: "databases" :: _ :: ("search" | "export.csv" | "export.xlsx") :: Nil)
-            if anonymous(req, cookieName) => search
-        case req @ Path("api" :: "search" :: Nil) if anonymous(req, cookieName) => search
-      }
+  def apply(req: Request[IO], isHeavy: Boolean)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    (if isHeavy then heavy else light).zip(RateLimit.clientKey(req, cfg.rateLimit.trustedProxies)) match {
+      case None => f
+      case Some((counter, key)) => counter.hit(key).flatMap {
+          case None => f
+          case Some(wait) =>
+            Errors.respond(AppError(ErrorCode.TooManyRequests, None)).map(_.putHeaders("Retry-After" -> wait.toString))
+        }
     }
 }

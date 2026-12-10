@@ -26,7 +26,9 @@ class GuardsSpec extends CatsEffectSuite {
       top <- app.run(Request[IO](Method.GET, uri"/d/faq"))
       fill <- app.run(Request[IO](Method.GET, uri"/d/faq?embed=1"))
       api <- app.run(Request[IO](Method.GET, uri"/api/databases/faq/search?embed=1"))
+      settings <- app.run(Request[IO](Method.GET, uri"/d/faq/settings?embed=1"))
     } yield {
+      assertEquals(header(settings, "X-Frame-Options"), Some("DENY"))
       assertEquals(header(top, "X-Frame-Options"), Some("DENY"))
       assert(header(top, "Content-Security-Policy").exists(_.contains("frame-ancestors 'none'")))
       assertEquals(header(fill, "X-Frame-Options"), None)
@@ -63,25 +65,31 @@ class GuardsSpec extends CatsEffectSuite {
     xff.fold(r)(v => r.putHeaders("X-Forwarded-For" -> v))
   }
 
-  test("回数の制限: ゲスト（Cookie も API キーもない）の検索は、IP ごとに1分あたりの上限まで") {
+  test("回数の制限: ゲストの検索・書き出しは、IP ごとに1分あたりの上限まで。ほかのゲストの入口は public の枠") {
     val clock = IO.pure(10.minutes)
-    val app =
-      RateLimits(ok, RateLimitConfig(authPerMinute = 2, publicPerMinute = 100), 3, cfg.cookieName, clock).orNotFound
-    val search = uri"/api/databases/faq/search?q=a"
+    val limit =
+      new GuestLimit(cfg.copy(rateLimit = RateLimitConfig(publicPerMinute = 4), rateLimitSearch = 3), clock)
+    def run(ip: String, heavy: Boolean) = limit(from(ip, Method.GET, uri"/api/databases/faq/search"), heavy)(Ok("ok"))
     for {
-      rs <- List.fill(4)(app.run(from("203.0.113.5", Method.GET, search))).sequence
-      other <- app.run(from("203.0.113.6", Method.GET, search))
-      logged <- List.fill(5)(app.run(from("203.0.113.5", Method.GET, search).addCookie(cfg.cookieName, "x"))).sequence
-      list <- List.fill(5)(app.run(from("203.0.113.5", Method.GET, uri"/api/databases"))).sequence
-      login <- List.fill(3)(app.run(from("203.0.113.7", Method.GET, uri"/auth/login"))).sequence
+      rs <- List.fill(4)(run("203.0.113.5", heavy = true)).sequence
+      other <- run("203.0.113.6", heavy = true)
+      light <- List.fill(5)(run("203.0.113.5", heavy = false)).sequence
     } yield {
       assertEquals(rs.map(_.status), List(Status.Ok, Status.Ok, Status.Ok, Status.TooManyRequests))
       assert(header(rs.last, "Retry-After").isDefined)
       assertEquals(other.status, Status.Ok) // 別の IP は別に数える
-      assert(logged.forall(_.status == Status.Ok)) // ログインした人には掛けない
-      assert(list.forall(_.status == Status.Ok)) // 一覧は検索の上限とは別
-      assertEquals(login.map(_.status), List(Status.Ok, Status.Ok, Status.TooManyRequests))
+      assertEquals(light.map(_.status).count(_ == Status.TooManyRequests), 1) // 軽い入口は別の枠
     }
+  }
+
+  test("回数の制限: 共通の枠（ログイン）") {
+    val clock = IO.pure(10.minutes)
+    val app =
+      RateLimit.standard(ok, RateLimitConfig(authPerMinute = 2), skokako.core.ErrorCode.TooManyRequests, clock)()
+        .orNotFound
+    List.fill(3)(app.run(from("203.0.113.7", Method.GET, uri"/auth/login"))).sequence.map(login =>
+      assertEquals(login.map(_.status), List(Status.Ok, Status.Ok, Status.TooManyRequests))
+    )
   }
 
   test("本文の上限: 取り込みのファイルだけ 20MB まで、ほかは 2MB まで") {
@@ -123,6 +131,8 @@ class GuardsSpec extends CatsEffectSuite {
     assert(dev.contains("img-src 'self' data: blob: https: http://localhost:8080;"), dev)
     assert(Guards.embeddable(Request[IO](Method.GET, uri"/d/faq?embed=1")) &&
       !Guards.embeddable(Request[IO](Method.GET, uri"/d/faq")) &&
+      !Guards.embeddable(Request[IO](Method.GET, uri"/d/faq/settings?embed=1")) &&
+      !Guards.embeddable(Request[IO](Method.GET, uri"/d/faq/qa/x?embed=1")) &&
       !Guards.embeddable(Request[IO](Method.GET, uri"/settings?embed=1")))
   }
 

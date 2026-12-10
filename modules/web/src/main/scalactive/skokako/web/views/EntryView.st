@@ -37,7 +37,7 @@ def show(s: State, e: Option[EntryDto]): Unit = {
 }
 
 def request(s: State): SaveEntryReq = SaveEntryReq(
-  scala.util.Try(UUID.fromString(s.cat.v)).toOption,
+  Uuids.parse(s.cat.v),
   s.qs.v.map(_.text.v.trim).filter(_.nonEmpty),
   s.answer.v,
   Some(s.note.v),

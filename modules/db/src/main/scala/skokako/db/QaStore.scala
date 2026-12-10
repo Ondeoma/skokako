@@ -37,6 +37,11 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[QaDatabase].option
   )
 
+  /** 公開した QA の数（1 つのデータベース）. */
+  def publishedCount(dbId: UUID): IO[Int] = tx(
+    sql"select count(*)::int from qa_entry where database_id = $dbId and status = 'published'".query[Int].unique
+  )
+
   /** 公開した QA の数（データベースごと）. */
   def publishedCounts(): IO[Map[UUID, Int]] = tx(
     sql"select database_id, count(*)::int from qa_entry where status = 'published' group by database_id"
@@ -105,9 +110,20 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
           hs.traverse_(h => sql"insert into qa_domain (host, database_id) values ($h, $id)".update.run)
       )
     } yield ()
-    tx(run.attemptSomeSqlState {
-      case sqlstate.class23.UNIQUE_VIOLATION => Duplicate(if hosts.isDefined && slug.isEmpty then "domain" else "slug")
+    // どの一意の制約に当たったか（ドメインか URL の名前か）は、制約の名前で見分ける
+    tx(run.attemptSql.flatMap {
+      case Right(_) => Right(()).pure[ConnectionIO]
+      case Left(e) if e.getSQLState == sqlstate.class23.UNIQUE_VIOLATION.value =>
+        Left(
+          Duplicate(if constraintOf(e).exists(_.startsWith("qa_domain")) then "domain" else "slug")
+        ).pure[ConnectionIO]
+      case Left(e) => e.raiseError[ConnectionIO, Either[Duplicate, Unit]]
     })
+  }
+
+  private def constraintOf(e: java.sql.SQLException): Option[String] = e match {
+    case p: org.postgresql.util.PSQLException => Option(p.getServerErrorMessage).flatMap(m => Option(m.getConstraint))
+    case _ => None
   }
 
   def deleteDatabase(id: UUID): IO[Boolean] = tx(sql"delete from qa_database where id = $id".update.run.map(_ > 0))
@@ -228,6 +244,15 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[EntryRow].to[List].flatMap(toDtos)
   )
 
+  /** 番号で引く QA（取り込みで、同じ番号の今の中身と比べるため）. */
+  def entriesByNo(dbId: UUID, nos: List[Int]): IO[Map[Int, EntryDto]] = tx(entriesByNoC(dbId, nos))
+
+  private def entriesByNoC(dbId: UUID, nos: List[Int]): ConnectionIO[Map[Int, EntryDto]] =
+    if nos.isEmpty then Map.empty[Int, EntryDto].pure[ConnectionIO]
+    else
+      entrySelect(fr"e.database_id = $dbId and e.no = any(${nos.distinct})").query[EntryRow].to[List].flatMap(toDtos)
+        .map(_.map(e => e.no -> e).toMap)
+
   def entry(dbId: UUID, id: UUID): IO[Option[EntryDto]] = tx(entryC(dbId, id))
 
   private def entryC(dbId: UUID, id: UUID): ConnectionIO[Option[EntryDto]] =
@@ -322,32 +347,54 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
       ))
   )
 
+  /** 古い変更の履歴を消す（QA ごとに新しい keep 件だけ残す. 画面に出すのも 100 件まで）. 消した数を返す. */
+  def purgeRevisions(keep: Int): IO[Int] = tx(
+    sql"""delete from qa_revision r using (
+            select id from (select id, row_number() over (partition by entry_id order by id desc) as rn from qa_revision) x
+            where x.rn > $keep) old
+          where r.id = old.id""".update.run
+  )
+
+  /** どこかのデータベースの管理者か（本人か所属するグループに manager の役割がある）. */
+  def managesAny(userId: UUID, groups: List[String]): IO[Boolean] = tx(
+    sql"""select exists(select 1 from qa_access where role = 'manager' and
+            ((kind = 'user' and principal = ${userId.toString}) or (kind = 'group' and principal = any($groups))))"""
+      .query[Boolean].unique
+  )
+
   // ---------------------------------------------------------------- 取り込み
 
   /**
-   * まとめて取り込む（1 つのトランザクション）. 分類・タグは名前で探し、なければ作る.
-   * 戻り値は（作った数, 書き換えた数）.
+   * まとめて取り込む（1 つのトランザクション）. 同じ番号の今の QA と合わせ（Imports.plan）、中身が変わらない行は飛ばす.
+   * 分類・タグは名前で探し、なければまとめて作る. 戻り値は（作った数, 書き換えた数, 変わらなかった数）.
    */
-  def importRows(dbId: UUID, rows: List[ImportRow], actor: Option[UUID]): IO[(Int, Int)] = tx {
-    def categoryId(name: String): ConnectionIO[UUID] =
-      sql"""insert into qa_category (id, database_id, name) values (${UUID.randomUUID()}, $dbId, $name)
-            on conflict (database_id, name) do update set name = excluded.name returning id""".query[UUID].unique
-    def tagId(name: String): ConnectionIO[UUID] =
-      sql"""insert into qa_tag (id, database_id, name) values (${UUID.randomUUID()}, $dbId, $name)
-            on conflict (database_id, name) do update set name = excluded.name returning id""".query[UUID].unique
-    rows.foldM((0, 0)) { case ((c, u), r) =>
-      for {
-        cat <- r.category.traverse(categoryId)
-        tags <- r.tags.distinct.traverse(tagId)
-        d = r.data.copy(category = cat, tagIds = tags)
-        existing <- r.no.flatTraverse(n =>
-          sql"select id from qa_entry where database_id = $dbId and no = $n".query[UUID].option
-        )
-        res <- existing match {
-          case Some(id) => updateC(dbId, id, d, actor, "import").as((c, u + 1))
-          case None => createC(dbId, d, actor, "import", r.no).as((c + 1, u))
-        }
-      } yield res
-    }
+  def importRows(dbId: UUID, rows: List[ImportRow], actor: Option[UUID]): IO[(Int, Int, Int)] = tx {
+    for {
+      existing <- entriesByNoC(dbId, rows.flatMap(_.no))
+      steps = Imports.plan(rows, existing)
+      writes = steps.collect {
+        case Imports.Step.Create(_, e) => e
+        case Imports.Step.Update(_, e) => e
+      }
+      cats <- idsByName(fr"qa_category", dbId, writes.flatMap(_.category).distinct)
+      tags <- idsByName(fr"qa_tag", dbId, writes.flatMap(_.tags).distinct)
+      withIds =
+        (e: ImportEntry) => e.data.copy(category = e.category.flatMap(cats.get), tagIds = e.tags.flatMap(tags.get))
+      _ <- steps.traverse_ {
+        case Imports.Step.Create(no, e) => createC(dbId, withIds(e), actor, "import", no).void
+        case Imports.Step.Update(id, e) => updateC(dbId, id, withIds(e), actor, "import").void
+        case Imports.Step.Skip => ().pure[ConnectionIO]
+      }
+    } yield Imports.counts(steps)
   }
+
+  /** 名前の ID（分類・タグ. なければまとめて作る）. */
+  private def idsByName(table: Fragment, dbId: UUID, names: List[String]): ConnectionIO[Map[String, UUID]] =
+    if names.isEmpty then Map.empty[String, UUID].pure[ConnectionIO]
+    else
+      (fr"insert into" ++ table ++ fr"""(id, database_id, name)
+            select gen_random_uuid(), $dbId, n from unnest($names::text[]) n
+            on conflict (database_id, name) do nothing""").update.run *>
+        (fr"select name, id from" ++ table ++ fr"where database_id = $dbId and name = any($names)")
+          .query[(String, UUID)].to[List].map(_.toMap)
 }

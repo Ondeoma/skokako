@@ -16,8 +16,12 @@ final case class ApiConfig(adminGroups: Set[String],
                            version: String = "0.1.0",
                            oauthClients: List[OAuthClient] = Nil,
                            rateLimit: RateLimitConfig = RateLimitConfig(),
-                           /** ログインしていない人（ゲスト）の検索の、IP ごとの1分あたりの回数（0 なら制限しない）。 */
+                           /** ゲスト（認証できなかった要求）の検索・書き出しの、IP ごとの1分あたりの回数（0 なら制限しない）。 */
                            rateLimitSearch: Int = 60) {
+
+  /** 本来の URL（PUBLIC_URL）のホスト（小文字）. */
+  def publicHost: Option[String] =
+    scala.util.Try(java.net.URI.create(publicUrl).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
 
   /** 開発中（DEV_LOGIN）だけ、画面の開発サーバー（http://localhost:…・http://127.0.0.1:…）も自分のサイトとして扱う。 */
   def devOrigin(url: String): Boolean = devLogin &&

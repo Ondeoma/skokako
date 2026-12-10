@@ -65,7 +65,7 @@ def mounted(s: State): Unit = {
  * 埋め込み（iframe）と独自のドメインでは行わない（sruru の Cookie・ログインの戻り先が合わないため）.
  */
 def signInIfSso(c: ClientConfigDto): Unit =
-  c.sso.filter(_ => !embedded && c.publicUrl.stripSuffix("/") == dom.window.location.origin)
+  c.sso.filter(_ => !Store.embedded && c.publicUrl.stripSuffix("/") == Store.origin)
     .foreach((iss, aud) => sbirds.web.Sso.signInIfActive(iss, aud))
 
 def logout(): Unit = Api.logout().onComplete(r => dom.window.location.href = r.getOrElse("/"))
@@ -73,7 +73,6 @@ def logout(): Unit = Api.logout().onComplete(r => dom.window.location.href = r.g
 def userName = Store.me.mapC(_.map(_.name).getOrElse(""))
 def meBrief = Store.me.mapC(_.map(m => Person(m.id.toString, m.name, m.avatarUrl)))
 /** iframe で埋め込んだ QA の画面（?embed=1）では、ヘッダーを出さない. */
-def embedded: Boolean = Router.query.v.get("embed").contains("1")
 def showHeader = Router.query.mapC(q => !q.get("embed").contains("1"))
 /** ヘッダーの名前（独自のドメインで開いたときは、そのデータベースの名前）. */
 def brand = computed(Store.site.v.name.getOrElse(AppNames.self.v))

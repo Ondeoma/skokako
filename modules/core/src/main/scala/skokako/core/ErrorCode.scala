@@ -6,7 +6,6 @@ package skokako.core
  * 3xxx: 取り込み・書き出し, 5xxx: ユーザーの管理, 9xxx: サーバー内部・バックグラウンドの処理.
  */
 enum ErrorCode(val code: String, val status: Int, val message: String) extends sbirds.shared.ErrorCode {
-  case ApiKeyReadOnly extends ErrorCode("SKOKAKO-1001", 403, "このAPIキーは参照専用です")
   case OidcNotConfigured extends ErrorCode("SKOKAKO-1002", 503, "OIDC が設定されていません")
   case LoginExpired extends ErrorCode("SKOKAKO-1003", 400, "ログインの有効期限が切れました。もう一度ログインしてください")
   case LoginFailed extends ErrorCode("SKOKAKO-1004", 401, "ログインできませんでした。もう一度ログインしてください")
@@ -28,6 +27,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case BodyTooLarge extends ErrorCode("SKOKAKO-1021", 413, "本文が大きすぎます")
   case McpApiKeyRequired extends ErrorCode("SKOKAKO-1022", 401, "APIキー（Authorization: Bearer）が必要です")
   case PageNotFound extends ErrorCode("SKOKAKO-1023", 404, "ページが見つかりません")
+  case ManageNeedsSession
+    extends ErrorCode("SKOKAKO-1024", 403, "データベースの作成・削除・設定の変更は、画面か admin スコープの APIキーで行ってください")
   case DatabaseNotFound extends ErrorCode("SKOKAKO-2001", 404, "QA データベースが見つかりません")
   case DatabaseNameRequired extends ErrorCode("SKOKAKO-2002", 400, "データベースの名前を入力してください（100文字まで）")
   case DatabaseSlugInvalid
@@ -60,6 +61,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ImportHeaderInvalid extends ErrorCode("SKOKAKO-3002", 400, "1行目の見出しに「質問」と「回答」の列が必要です")
   case ImportTooManyRows extends ErrorCode("SKOKAKO-3003", 400, "一度に取り込めるのは5000行までです")
   case ImportTooLarge extends ErrorCode("SKOKAKO-3004", 413, "取り込むファイルは20MBまでです")
+  case ImportTooManyColumns extends ErrorCode("SKOKAKO-3005", 400, "1行の列は200列までにしてください")
   case UserSelfDemotion extends ErrorCode("SKOKAKO-5001", 400, "自分自身を無効にしたり、管理者権限を外したりはできません")
   case UserNotFound extends ErrorCode("SKOKAKO-5002", 404, "ユーザーが見つかりません")
   case Unexpected extends ErrorCode("SKOKAKO-9001", 500, "サーバーでエラーが発生しました")

@@ -21,10 +21,19 @@ final case class Opened(db: QaDatabase, role: String) {
  * QA データベースの操作（権限の確認・入力の確かめ・監査ログ）. who が None ならゲスト（ログインしていない人）.
  * 見られないデータベースは、あることも知らせないよう「見つからない」にする.
  */
-final class QaService(store: QaStore, activity: ActivityStore) {
+final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
 
   /** まとめて探すときに見るデータベースの数の上限. */
   private val MaxCrossSearch = 50
+
+  private val index = new EntryIndex(store)
+
+  /** 独自のドメインに使えないホスト（本来の URL のホスト. 開発用のログインのとき以外は localhost も）. */
+  private val reservedHosts: Set[String] =
+    cfg.publicHost.toSet ++ Option.when(!cfg.devLogin)("localhost")
+
+  /** PostgreSQL の text は NUL 文字を受け付けないので外す（500 にしない）. */
+  private def clean(s: String): String = s.replace("\u0000", "")
 
   private def fail[A](code: ErrorCode, detail: String | Null = null): Either[AppError, A] =
     Left(AppError(code, Option(detail)))
@@ -57,34 +66,48 @@ final class QaService(store: QaStore, activity: ActivityStore) {
   private def dto(d: QaDatabase, role: Option[String], count: Int): DatabaseDto =
     DatabaseDto(d.id, d.slug, d.name, d.description, d.visibility, role, count, d.updatedAt)
 
+  /** 見られるデータベースと、その人の役割. */
+  private def visible(who: Option[AuthSession]): IO[List[(QaDatabase, String)]] =
+    (store.databases(), store.allAccess()).mapN((dbs, access) =>
+      dbs.flatMap(d => Access.role(d.visibility, access.getOrElse(d.id, Nil), who).map(d -> _))
+    )
+
   /** 見られるデータベースの一覧. */
   def list(who: Option[AuthSession]): IO[List[DatabaseDto]] =
-    (store.databases(), store.allAccess(), store.publishedCounts()).mapN { (dbs, access, counts) =>
-      dbs.flatMap(d =>
-        Access.role(d.visibility, access.getOrElse(d.id, Nil), who).map(r => dto(d, Some(r), counts.getOrElse(d.id, 0)))
-      )
-    }
+    (visible(who), store.publishedCounts()).mapN((ds, counts) =>
+      ds.map((d, r) => dto(d, Some(r), counts.getOrElse(d.id, 0)))
+    )
 
-  /** 開いているドメインに結び付いたデータベース（見られなくても名前は出さない）. */
+  /** データベース 1 つの概要. */
+  def database(slug: String, who: Option[AuthSession]): Res[DatabaseDto] =
+    open(slug, who).flatMap(_.traverse(o => store.publishedCount(o.db.id).map(c => dto(o.db, Some(o.role), c))))
+
+  /** 開いているドメインに結び付いたデータベース（見られないものは、あることも知らせない）. */
   def site(host: Option[String], who: Option[AuthSession]): IO[SiteDto] =
     host.map(Domains.normalize).filter(_.nonEmpty).flatTraverse(store.byHost).flatMap {
       case None => IO.pure(SiteDto(None, None))
       case Some(d) => store.access(d.id).map(rules =>
           if Access.role(d.visibility, rules, who).isDefined then SiteDto(Some(d.slug), Some(d.name))
-          else SiteDto(Some(d.slug), None)
+          else SiteDto(None, None)
         )
     }
 
+  /** 公開範囲の相手の候補（ユーザー・グループの一覧）を見られるか. Cookie のセッションで、システムの管理者か、どこかのデータベースの管理者. */
+  def canPickPrincipals(who: AuthSession): IO[Boolean] =
+    if !who.isSession then IO.pure(false)
+    else if who.isAdmin then IO.pure(true)
+    else store.managesAny(who.user.id, who.groups.map(_.name))
+
   def create(r: CreateDatabaseReq, who: AuthSession): Res[DatabaseDto] = {
-    val name = r.name.trim
+    val name = clean(r.name).trim
     val slug = r.slug.trim.toLowerCase
     val vis = r.visibility.getOrElse(Visibility.Restricted)
-    if !who.isAdmin then IO.pure(fail(ErrorCode.DatabaseCreateAdminOnly))
+    if !who.canAdmin then IO.pure(fail(ErrorCode.DatabaseCreateAdminOnly))
     else if name.isEmpty || name.length > 100 then IO.pure(fail(ErrorCode.DatabaseNameRequired))
     else if !Slug.valid(slug) then IO.pure(fail(ErrorCode.DatabaseSlugInvalid))
     else if !Visibility.all.contains(vis) then IO.pure(fail(ErrorCode.DatabaseVisibilityInvalid))
     else
-      store.createDatabase(slug, name, r.description.getOrElse("").trim.take(2000), vis, who.user.id).flatMap {
+      store.createDatabase(slug, name, clean(r.description.getOrElse("")).trim.take(2000), vis, who.user.id).flatMap {
         case Left(_) => IO.pure(fail(ErrorCode.DatabaseSlugTaken))
         case Right(d) => audit(who, "database.create", d.id.toString, Json.obj("slug" -> slug.asJson)).as(
             Right(dto(d, Some(Role.Manager), 0))
@@ -94,8 +117,8 @@ final class QaService(store: QaStore, activity: ActivityStore) {
 
   def settings(slug: String, who: AuthSession): Res[DatabaseSettingsDto] =
     openAt(slug, who, Role.Manager).flatMap(_.traverse(o =>
-      (store.accessDtos(o.db.id), store.domains(o.db.id), store.publishedCounts()).mapN((a, h, c) =>
-        DatabaseSettingsDto(dto(o.db, Some(o.role), c.getOrElse(o.db.id, 0)), a, h)
+      (store.accessDtos(o.db.id), store.domains(o.db.id), store.publishedCount(o.db.id)).mapN((a, h, c) =>
+        DatabaseSettingsDto(dto(o.db, Some(o.role), c), a, h)
       )
     ))
 
@@ -105,7 +128,7 @@ final class QaService(store: QaStore, activity: ActivityStore) {
     openAt(slug, who, Role.Manager).flatMap {
       case Left(e) => IO.pure(Left(e))
       case Right(o) =>
-        val name = r.name.map(_.trim)
+        val name = r.name.map(n => clean(n).trim)
         val newSlug = r.slug.map(_.trim.toLowerCase).filterNot(_ == o.db.slug)
         val rules =
           r.access.map(_.map(a => AccessRule(a.kind, a.principal.trim, a.role)).distinctBy(a => (a.kind, a.principal)))
@@ -116,7 +139,8 @@ final class QaService(store: QaStore, activity: ActivityStore) {
           else if r.visibility.exists(v => !Visibility.all.contains(v)) then fail(ErrorCode.DatabaseVisibilityInvalid)
           else if rules.exists(_.size > MaxAccess) then fail(ErrorCode.DatabaseTooManyAccess)
           else if rules.exists(_.exists(a => !validRule(a))) then fail(ErrorCode.DatabaseAccessInvalid)
-          else if hosts.exists(_.exists(h => !Domains.valid(h))) then fail(ErrorCode.DatabaseDomainInvalid)
+          else if hosts.exists(_.exists(h => !Domains.valid(h) || reservedHosts.contains(h))) then
+            fail(ErrorCode.DatabaseDomainInvalid)
           else Right(())
         check match {
           case Left(e) => IO.pure(Left(e))
@@ -125,7 +149,7 @@ final class QaService(store: QaStore, activity: ActivityStore) {
               o.db.id,
               newSlug,
               name,
-              r.description.map(_.trim.take(2000)),
+              r.description.map(d => clean(d).trim.take(2000)),
               r.visibility,
               rules,
               hosts
@@ -151,7 +175,7 @@ final class QaService(store: QaStore, activity: ActivityStore) {
   private def validRule(a: AccessRule): Boolean =
     Role.all.contains(a.role) &&
       (a.kind match {
-        case PrincipalKind.User => scala.util.Try(UUID.fromString(a.principal)).isSuccess
+        case PrincipalKind.User => Uuids.parse(a.principal).isDefined
         case PrincipalKind.Group => a.principal.nonEmpty && a.principal.length <= 200
         case _ => false
       })
@@ -163,17 +187,25 @@ final class QaService(store: QaStore, activity: ActivityStore) {
 
   // ---------------------------------------------------------------- 分類・タグ
 
+  // 見る人には、公開した QA に付いているものだけを出す（下書きにだけ使う名前を見せない）
   def categories(slug: String, who: Option[AuthSession]): Res[List[CategoryDto]] =
-    open(slug, who).flatMap(_.traverse(o => store.categories(o.db.id, o.canEdit)))
+    open(slug, who).flatMap(_.traverse(o =>
+      store.categories(o.db.id, o.canEdit).map(_.filter(c => o.canEdit || c.count > 0))
+    ))
 
   def tags(slug: String, who: Option[AuthSession]): Res[List[TagDto]] =
-    open(slug, who).flatMap(_.traverse(o => store.tags(o.db.id, o.canEdit)))
+    open(slug, who).flatMap(_.traverse(o =>
+      store.tags(o.db.id, o.canEdit).map(_.filter(t => o.canEdit || t.count > 0))
+    ))
 
   private def categoryName(n: String): Either[AppError, String] =
-    Some(n.trim).filter(s => s.nonEmpty && s.length <= 100).toRight(AppError(ErrorCode.CategoryNameInvalid, None))
+    Some(clean(n).trim).filter(s => s.nonEmpty && s.length <= 100).toRight(AppError(
+      ErrorCode.CategoryNameInvalid,
+      None
+    ))
 
   private def tagName(n: String): Either[AppError, String] =
-    Some(n.trim).filter(s => s.nonEmpty && s.length <= 50).toRight(AppError(ErrorCode.TagNameInvalid, None))
+    Some(clean(n).trim).filter(s => s.nonEmpty && s.length <= 50).toRight(AppError(ErrorCode.TagNameInvalid, None))
 
   private def tagColor(c: Option[String]): Either[AppError, Option[String]] =
     if c.exists(x => !Colors.valid(x)) then fail(ErrorCode.TagColorInvalid) else Right(c)
@@ -232,8 +264,12 @@ final class QaService(store: QaStore, activity: ActivityStore) {
 
   // ---------------------------------------------------------------- QA・検索
 
-  /** 見る人には、メモ（internalNote）を見せない. */
-  private def shown(o: Opened)(e: EntryDto): EntryDto = if o.canEdit then e else e.copy(internalNote = None)
+  /** 見る人には、メモ（internalNote）と最後に変えた人（社員の ID・名前・アイコン）を見せない. */
+  private def shown(canEdit: Boolean)(e: EntryDto): EntryDto =
+    if canEdit then e else e.copy(internalNote = None, updatedBy = None)
+
+  /** ゲストが一度に受け取れる件数の上限（ログインした人は 1000）. */
+  val GuestMaxLimit = 100
 
   /**
    * 検索. q を空白で区切った語がすべて一致したものを、一致の強い順（exact → fuzzy → loose）に返す. q が空なら、すべて exact に入れる.
@@ -247,49 +283,43 @@ final class QaService(store: QaStore, activity: ActivityStore) {
              status: Option[String],
              limit: Int): Res[SearchResultDto] =
     open(slug, who).flatMap(_.traverse { o =>
-      store.entries(o.db.id, o.canEdit).map { all =>
-        val terms = Search.terms(q.take(500))
-        val filtered = all.filter(e =>
+      index.items(o.db.id, o.db.updatedAt, o.canEdit).map { all =>
+        val filtered = all.filter { x =>
+          val e = x.entry
           (categories.isEmpty || e.category.exists(c => categories.contains(c.id))) &&
-            tags.forall(t => e.tags.exists(_.id == t)) &&
-            status.forall(_ == e.status)
-        )
-        val ranked = filtered.flatMap { e =>
-          val texts = (e.questions ++ List(e.answer, e.note) ++ e.tags.map(_.name) ++ e.category.map(_.name))
-            .map(Search.normalize)
-          Search.level(terms, texts).map(_ -> shown(o)(e))
+          tags.forall(t => e.tags.exists(_.id == t)) &&
+          status.forall(_ == e.status)
         }
-        def of(l: MatchLevel) = ranked.collect { case (`l`, e) => e }
-        val exact = of(MatchLevel.Exact)
-        val fuzzy = of(MatchLevel.Fuzzy)
-        val loose = of(MatchLevel.Loose)
-        val ex = exact.take(limit)
-        val fz = fuzzy.take(limit - ex.size)
-        SearchResultDto(ex, fz, loose.take(limit - ex.size - fz.size), ranked.size)
+        rank(filtered, q, limit, shown(o.canEdit))
       }
     })
+
+  private def rank(items: Vector[Indexed], q: String, limit: Int, show: EntryDto => EntryDto): SearchResultDto = {
+    val terms = Search.terms(q.take(500))
+    val ranked = items.flatMap(x => Search.level(terms, x.texts).map(_ -> x.entry))
+    def of(l: MatchLevel) = ranked.collect { case (`l`, e) => e }
+    val ex = of(MatchLevel.Exact).take(limit)
+    val fz = of(MatchLevel.Fuzzy).take(limit - ex.size)
+    val lo = of(MatchLevel.Loose).take(limit - ex.size - fz.size)
+    SearchResultDto(ex.map(show).toList, fz.map(show).toList, lo.map(show).toList, ranked.size)
+  }
 
   /**
    * 見られるデータベースをまとめて探す（AI エージェントや兄弟のサービスが、どのデータベースにあるか知らずに探すため）.
    * 公開した QA だけを対象にし、データベースごとに limit 件まで. 見つかったデータベースだけを、一致の強いものが多い順に返す.
+   * 役割は一覧（visible）で決めたものを使い、データベースごとに開き直さない.
    */
   def searchAll(who: Option[AuthSession], q: String, limit: Int): IO[List[DatabaseHitsDto]] =
-    list(who).flatMap(_.take(MaxCrossSearch).traverse { d =>
-      search(
-        d.slug,
-        who,
-        q,
-        Nil,
-        Nil,
-        Some(EntryStatus.Published),
-        limit
-      ).map(_.toOption.map(DatabaseHitsDto(d.slug, d.name, _)))
-    }).map(_.flatten.filter(_.result.total > 0).sortBy(h => (-h.result.exact.size, -h.result.total)))
+    visible(who).flatMap(_.take(MaxCrossSearch).traverse { (d, role) =>
+      index.items(d.id, d.updatedAt, drafts = false).map(items =>
+        DatabaseHitsDto(d.slug, d.name, rank(items, q, limit, shown(Role.atLeast(Some(role), Role.Editor))))
+      )
+    }).map(_.filter(_.result.total > 0).sortBy(h => (-h.result.exact.size, -h.result.total)))
 
   def entry(slug: String, id: UUID, who: Option[AuthSession]): Res[EntryDto] =
     open(slug, who).flatMap(_.flatTraverse(o =>
       store.entry(o.db.id, id).map(
-        _.filter(e => o.canEdit || e.status == EntryStatus.Published).map(shown(o)).toRight(
+        _.filter(e => o.canEdit || e.status == EntryStatus.Published).map(shown(o.canEdit)).toRight(
           AppError(ErrorCode.EntryNotFound, None)
         )
       )
@@ -297,18 +327,19 @@ final class QaService(store: QaStore, activity: ActivityStore) {
 
   /** 保存する形にそろえる（質問の空行を外す・前後の空白を取る）. */
   private def data(r: SaveEntryReq): Either[AppError, EntryData] = {
-    val qs = r.questions.map(_.trim).filter(_.nonEmpty).distinct
+    val qs = r.questions.map(q => clean(q).trim).filter(_.nonEmpty).distinct
+    val answer = clean(r.answer)
     val status = r.status.getOrElse(EntryStatus.Published)
-    val note = r.note.getOrElse("").trim
-    val internal = r.internalNote.getOrElse("").trim
+    val note = clean(r.note.getOrElse("")).trim
+    val internal = clean(r.internalNote.getOrElse("")).trim
     if !EntryStatus.all.contains(status) then fail(ErrorCode.EntryStatusInvalid)
     else
-      Entries.validate(qs, r.answer, note, internal) match {
+      Entries.validate(qs, answer, note, internal) match {
         case Left("question") => fail(ErrorCode.EntryQuestionRequired)
         case Left("answer") => fail(ErrorCode.EntryAnswerRequired)
         case Left(_) => fail(ErrorCode.EntryTooLong)
         case Right(_) =>
-          Right(EntryData(r.categoryId, qs, r.answer.trim, note, internal, r.tagIds.getOrElse(Nil).distinct, status))
+          Right(EntryData(r.categoryId, qs, answer.trim, note, internal, r.tagIds.getOrElse(Nil).distinct, status))
       }
   }
 
@@ -360,45 +391,40 @@ final class QaService(store: QaStore, activity: ActivityStore) {
       store.entries(o.db.id, o.canEdit).map(es => o -> Sheet.render(es, o.canEdit))
     ))
 
-  /** 表を取り込む. dryRun なら確かめるだけ. 1 行でも誤りがあれば、何も変えない. */
-  def importRows(slug: String, rows: List[List[String]], dryRun: Boolean, who: AuthSession): Res[ImportResultDto] =
-    editing(slug, who, Right(()))((o, _) =>
-      Sheet.parse(rows) match {
-        case Left(_) => IO.pure(fail(ErrorCode.ImportHeaderInvalid))
-        case Right(parsed) if parsed.size > Sheet.MaxRows => IO.pure(fail(ErrorCode.ImportTooManyRows))
-        case Right(parsed) =>
-          val errors = parsed.collect { case (n, Left(m)) => ImportErrorDto(n, m) }
-          val ok = parsed.collect { case (_, Right(r)) => r }
-          val dupNos = ok.flatMap(_.no).groupBy(identity).collect { case (n, l) if l.size > 1 => n }.toSet
-          val dupErrors = parsed.collect {
-            case (n, Right(r)) if r.no.exists(dupNos.contains) => ImportErrorDto(n, s"番号 ${r.no.get} が重なっています")
+  /** 取り込める人か（ファイルを読む前に確かめる）. */
+  def importable(slug: String, who: AuthSession): Res[Opened] = openAt(slug, who, Role.Editor)
+
+  /** 表を取り込む（o は importable で開いたもの）. dryRun なら確かめるだけ. 1 行でも誤りがあれば、何も変えない. */
+  def importRows(o: Opened, rows: List[List[String]], dryRun: Boolean, who: AuthSession): Res[ImportResultDto] =
+    Sheet.parse(rows.map(_.map(clean))) match {
+      case Left(_) => IO.pure(fail(ErrorCode.ImportHeaderInvalid))
+      case Right(parsed) if parsed.size > Sheet.MaxRows => IO.pure(fail(ErrorCode.ImportTooManyRows))
+      case Right(parsed) =>
+        val errors = parsed.collect { case (n, Left(m)) => ImportErrorDto(n, m) }
+        val ok = parsed.collect { case (_, Right(r)) => r }
+        val dupNos = ok.flatMap(_.no).groupBy(identity).collect { case (n, l) if l.size > 1 => n }.toSet
+        val dupErrors = parsed.collect {
+          case (n, Right(r)) if r.no.exists(dupNos.contains) => ImportErrorDto(n, s"番号 ${r.no.get} が重なっています")
+        }
+        val allErrors = (errors ++ dupErrors).sortBy(_.row)
+        if dryRun || allErrors.nonEmpty then
+          store.entriesByNo(o.db.id, ok.flatMap(_.no)).map { existing =>
+            val (c, u, k) = Imports.counts(Imports.plan(ok, existing))
+            Right(ImportResultDto(c, u, k, allErrors, dryRun = true))
           }
-          val allErrors = (errors ++ dupErrors).sortBy(_.row)
-          if dryRun || allErrors.nonEmpty then
-            store.entries(o.db.id, drafts = true).map { es =>
-              val nos = es.map(_.no).toSet
-              val upd = ok.count(_.no.exists(nos.contains))
-              Right(ImportResultDto(ok.size - upd, upd, 0, allErrors, dryRun = true))
-            }
-          else
-            store.importRows(o.db.id, ok, Some(who.user.id)).flatMap { case (c, u) =>
-              audit(
-                who,
-                "entry.import",
-                o.db.id.toString,
-                Json.obj("database" -> slug.asJson, "created" -> c.asJson, "updated" -> u.asJson)
-              ).as(Right(ImportResultDto(c, u, 0, Nil, dryRun = false)))
-            }
-      }
-    )
-}
-
-/** 独自のドメインの名前. */
-object Domains {
-  private val Re = "^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$".r
-
-  /** 小文字にし、ポートを外す（Host ヘッダー・入力の両方）. */
-  def normalize(h: String): String = h.trim.toLowerCase.replaceAll(":\\d+$", "").stripSuffix(".")
-
-  def valid(h: String): Boolean = Re.matches(h) || h == "localhost"
+        else
+          store.importRows(o.db.id, ok, Some(who.user.id)).flatMap { case (c, u, k) =>
+            audit(
+              who,
+              "entry.import",
+              o.db.id.toString,
+              Json.obj(
+                "database" -> o.db.slug.asJson,
+                "created" -> c.asJson,
+                "updated" -> u.asJson,
+                "skipped" -> k.asJson
+              )
+            ).as(Right(ImportResultDto(c, u, k, Nil, dryRun = false)))
+          }
+    }
 }

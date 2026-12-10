@@ -34,7 +34,9 @@ final class OAuthRoutes(oauth: OAuthKeyStore, activity: ActivityStore, sessions:
     def consent(req: Request[IO], c: OAuthClient, s: AuthSession, scopes: List[String]): IO[OAuthProvider.Consent] = {
       val name = escape(c.name)
       val items =
-        if scopes.contains("write") then "<li>あなたが編集できるデータベースの QA の作成・変更・削除を、あなたの指定で行うことがあります</li>"
+        if scopes.contains("write") then
+          "<li>あなたが編集できるデータベースの QA・分類・タグの作成・変更・削除を、あなたの指定で行うことがあります</li>" +
+            "<li>データベースの作成・削除や、公開範囲などの設定の変更はできません</li>"
         else "<li>読み取りだけです（投稿・変更・削除はしません）</li>"
       IO.pure(OAuthProvider.Consent(
         s"$name との連携",

@@ -15,7 +15,7 @@ trait RouteSupport extends RouteHelpers {
 
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
 
-  // 本文の読み取りの途中のエラー（大きすぎる本文を含む）は、これまでどおり RequestBodyInvalid（400）にする
+  // 本文の読み取りの途中のエラー（大きすぎる本文を含む）は RequestBodyInvalid（400）にする
   override protected def bodyKeepsAppError: Boolean = false
 
   /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
@@ -46,6 +46,10 @@ trait RouteSupport extends RouteHelpers {
   protected def admin(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.canAdmin then f(s) else err(ErrorCode.AdminOnly))
 
+  /** データベースの管理の操作（作成・削除・設定の変更）. Cookie のセッションか admin スコープのキーだけ（AuthSession.canManageDatabases）。 */
+  protected def manage(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
+    authed(req)(s => if s.canManageDatabases then f(s) else err(ErrorCode.ManageNeedsSession))
+
   /** Cookie のセッションのみ（APIキーの発行など）。 */
   protected def sessionOnly(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.isSession then f(s) else err(ErrorCode.SessionOnly))
@@ -54,5 +58,17 @@ trait RouteSupport extends RouteHelpers {
 
   /** 同じサイトの中のパスか（ログイン・連携の後に戻る先）。 */
   protected def localPath(p: String): Boolean = sbirds.shared.SafePath.isLocal(p)
+}
 
+/** ゲストにも開く経路を持つ Routes（認証できなかった要求は、ゲストとして IP ごとに数える）. */
+trait GuestRoutes extends RouteSupport {
+  protected def guests: GuestLimit
+
+  /** ログインしていてもいなくてもよい経路. heavy は重い経路（検索・書き出し）. */
+  protected def viewer(req: Request[IO], heavy: Boolean = false)(f: Option[AuthSession] => IO[Response[IO]])
+    : IO[Response[IO]] =
+    sessions.fromRequest(req).flatMap {
+      case None => guests(req, heavy)(f(None))
+      case who => f(who)
+    }
 }

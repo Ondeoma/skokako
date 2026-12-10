@@ -22,6 +22,12 @@ object Store {
 
   def loggedIn = me.mapC(_.isDefined)
 
+  /** iframe で埋め込んだ QA の画面（?embed=1）か. 埋め込みでは、ヘッダー・書き出し・編集や設定のボタンを出さない. */
+  def embedded: Boolean = Router.query.v.get("embed").contains("1")
+
+  /** 開いている画面のオリジン（埋め込みのコード・MCP のエンドポイントの表示に使う）. */
+  def origin: String = dom.window.location.origin
+
   /**
    * ログインの画面へ（戻る先は今の画面）. 独自のドメインで開いているときも、ログインは本来の URL（publicUrl）で行い、
    * 終わったら本来の URL の同じ画面に戻る（Cookie は本来の URL のもの）.

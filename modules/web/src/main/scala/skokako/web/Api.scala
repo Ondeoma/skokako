@@ -66,12 +66,12 @@ object Api extends sbirds.web.ApiBase {
 
   // ---------------------------------------------------------------- QA
 
-  def search(slug: String, q: String, categories: List[UUID], tags: List[UUID], status: Option[String])
+  def search(slug: String, q: String, categories: List[UUID], tags: List[UUID], status: Option[String], limit: Int)
     : Future[SearchResultDto] =
     get[SearchResultDto](db(slug) + "/search" +
       query(
-        (List("q" -> Some(q), "status" -> status) ++ categories.map(c => "category" -> Some(c.toString)) ++
-          tags.map(t => "tag" -> Some(t.toString)))*
+        (List("q" -> Some(q), "status" -> status, "limit" -> Some(limit.toString)) ++
+          categories.map(c => "category" -> Some(c.toString)) ++ tags.map(t => "tag" -> Some(t.toString)))*
       ))
   def entry(slug: String, id: UUID): Future[EntryDto] = get[EntryDto](db(slug) + s"/entries/$id")
   def createEntry(slug: String, r: SaveEntryReq): Future[EntryDto] =

@@ -148,9 +148,8 @@ def roleOpts: List[(String, String)] = Role.all.map(r => r -> Role.label(r))
 def loaded(s: State) = s.cfg.mapC(_.isDefined)
 def canImport(s: State) = s.check.mapC(_.exists(r => r.errors.isEmpty && (r.created + r.updated) > 0))
 def checks(s: State) = s.check.mapC(_.toList)
-def origin: String = dom.window.location.origin
 def embedCode(props: Props): String =
-  s"""<iframe src="$origin${Paths.database(props.slug)}?embed=1" style="width:100%;height:640px;border:0"></iframe>"""
+  s"""<iframe src="${Store.origin}${Paths.database(props.slug)}?embed=1" style="width:100%;height:640px;border:0"></iframe>"""
 </script>
 
 <template>
@@ -233,7 +232,7 @@ def embedCode(props: Props): String =
       <section class="panel">
         <h2>取り込み・書き出し</h2>
         <p class="muted small">Excel（.xlsx）か CSV。1行目に見出し（番号・分類・質問1〜・回答・補足・メモ・タグ1〜・状態）を置きます。番号が同じ QA は書き換え、番号のない行は新しく作ります。
-          qa-manager の書き出し（内部ID・システム・質問1〜5・回答・備考・タグ1〜5）もそのまま取り込めます（内部ID が番号になります）。</p>
+          表に無い列（メモ・状態など）は、今の値を残します。見出しは別名（内部ID → 番号、システム → 分類、備考 → 補足）でも読めます。</p>
         <div class="row">
           <input type="file" accept=".xlsx,.csv,text/csv" @change="pick(s, props, event)">
           <span class="grow"></span>
@@ -241,7 +240,7 @@ def embedCode(props: Props): String =
           <a class="btn small" :href="Api.exportUrl(props.slug, true)" download>CSV で書き出す</a>
         </div>
         <div v-for="r in checks(s)" class="check-result">
-          <p>新しく {{ r.created }} 件・書き換え {{ r.updated }} 件</p>
+          <p>新しく {{ r.created }} 件・書き換え {{ r.updated }} 件・変わらない {{ r.skipped }} 件</p>
           <ul v-if="r.errors.nonEmpty" class="error small">
             <li v-for="e in r.errors.take(50)">{{ e.row }} 行目: {{ e.message }}</li>
           </ul>

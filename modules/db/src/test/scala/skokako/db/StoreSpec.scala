@@ -148,32 +148,92 @@ class StoreSpec extends DbSuite {
     } yield ()
   }
 
-  withDb("取り込み: 番号が同じものは書き換え、ないものはその番号で作る。分類・タグは名前で作る") { xa =>
+  withDb("取り込み: 番号が同じものは書き換え、ないものはその番号で作る。分類・タグは名前で作る。列が無い項目は残し、同じ中身は飛ばす") { xa =>
     val users = new UserStore(xa); val qa = new QaStore(xa)
     val slug = s"db-${UUID.randomUUID().toString.take(8)}"
     for {
       a <- newUser(users, "取り込む人")
       d <- qa.createDatabase(slug, "FAQ", "", Visibility.Public, a.id).map(_.toOption.get)
       e1 <- qa.createEntry(d.id, data(List("前の質問"), "前の回答"), Some(a.id))
+      e2 <- qa.createEntry(
+        d.id,
+        EntryData(None, List("下書き"), "まだ", "補足", "内部のメモ", Nil, EntryStatus.Draft),
+        Some(a.id)
+      )
       res <- qa.importRows(
         d.id,
         List(
-          ImportRow(Some(e1.no), Some("勤怠"), data(List("新しい質問"), "新しい回答"), List("新規", "人事")),
-          ImportRow(Some(10), None, data(List("十番"), "十"), Nil),
-          ImportRow(None, Some("勤怠"), data(List("番号なし"), "次の番号"), List("人事"))
+          ImportRow(Some(e1.no), List("新しい質問"), "新しい回答", Some(Some("勤怠")), tags = Some(List("新規", "人事"))),
+          ImportRow(Some(10), List("十番"), "十", Some(None), tags = Some(Nil)),
+          ImportRow(None, List("番号なし"), "次の番号", Some(Some("勤怠")), tags = Some(List("人事"))),
+          // メモ・状態・補足の列が無い表: 今の値を残す
+          ImportRow(Some(e2.no), List("下書き"), "まだ（直した）")
         ),
         Some(a.id)
       )
-      _ = assertEquals(res, (2, 1))
+      _ = assertEquals(res, (2, 2, 0))
       es <- qa.entries(d.id, drafts = true)
       _ = assertEquals(
         es.sortBy(_.no).map(e => (e.no, e.questions.head, e.category.map(_.name), e.tags.map(_.name))),
         List(
           (1, "新しい質問", Some("勤怠"), List("人事", "新規")),
+          (2, "下書き", None, Nil),
           (10, "十番", None, Nil),
           (11, "番号なし", Some("勤怠"), List("人事"))
         )
       )
+      kept = es.find(_.no == e2.no).get
+      _ = assertEquals(
+        (kept.answer, kept.note, kept.internalNote, kept.status),
+        ("まだ（直した）", "補足", Some("内部のメモ"), EntryStatus.Draft)
+      )
+      // 同じ中身をもう一度取り込んでも、書き換えず履歴も増やさない
+      again <- qa.importRows(d.id, List(ImportRow(Some(e2.no), List("下書き"), "まだ（直した）")), Some(a.id))
+      _ = assertEquals(again, (0, 0, 1))
+      revs <- qa.revisions(d.id, e2.id, 10)
+      _ = assertEquals(revs.map(_.action), List("import", "create"))
+      _ <- qa.deleteDatabase(d.id)
+    } yield ()
+  }
+
+  withDb("変更の履歴の掃除: QA ごとに新しいものだけ残す") { xa =>
+    val users = new UserStore(xa); val qa = new QaStore(xa)
+    val slug = s"db-${UUID.randomUUID().toString.take(8)}"
+    for {
+      a <- newUser(users, "編集者")
+      d <- qa.createDatabase(slug, "FAQ", "", Visibility.Public, a.id).map(_.toOption.get)
+      e <- qa.createEntry(d.id, data(List("q"), "0"), Some(a.id))
+      _ <- (1 to 4).toList.traverse_(i => qa.updateEntry(d.id, e.id, data(List("q"), i.toString), Some(a.id)))
+      _ <- qa.purgeRevisions(3)
+      revs <- qa.revisions(d.id, e.id, 10)
+      _ = assertEquals(revs.flatMap(_.snapshot.map(_.answer)), List("4", "3", "2"))
+      _ <- qa.deleteDatabase(d.id)
+    } yield ()
+  }
+
+  withDb("管理者の判定: 本人かグループに manager があれば、どこかのデータベースの管理者") { xa =>
+    val users = new UserStore(xa); val qa = new QaStore(xa)
+    val slug = s"db-${UUID.randomUUID().toString.take(8)}"
+    val group = s"g-${UUID.randomUUID().toString.take(8)}"
+    for {
+      a <- newUser(users, "作った人")
+      b <- newUser(users, "グループの人")
+      c <- newUser(users, "ほかの人")
+      d <- qa.createDatabase(slug, "FAQ", "", Visibility.Public, a.id).map(_.toOption.get)
+      _ <- qa.updateDatabase(
+        d.id,
+        None,
+        None,
+        None,
+        None,
+        Some(List(
+          AccessRule(PrincipalKind.User, a.id.toString, Role.Manager),
+          AccessRule(PrincipalKind.Group, group, Role.Manager)
+        )),
+        None
+      )
+      r <- List(qa.managesAny(a.id, Nil), qa.managesAny(b.id, List(group)), qa.managesAny(c.id, List("other"))).sequence
+      _ = assertEquals(r, List(true, true, false))
       _ <- qa.deleteDatabase(d.id)
     } yield ()
   }

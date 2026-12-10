@@ -12,17 +12,19 @@ case class Props(slug: String)
 case class State(db: RV[Option[DatabaseDto]] = RV(None), cats: RV[List[CategoryDto]] = RV(Nil), tags: RV[List[TagDto]] = RV(Nil),
                  q: RV[String] = RV(""), cat: RV[Option[UUID]] = RV(None), tagSel: RV[List[UUID]] = RV(Nil),
                  status: RV[String] = RV(""), result: RV[Option[SearchResultDto]] = RV(None), open: RV[Set[UUID]] = RV(Set.empty),
-                 notFound: RV[Boolean] = RV(false), timer: RV[Option[Int]] = RV(None))
+                 notFound: RV[Boolean] = RV(false), timer: RV[Option[Int]] = RV(None), limit: RV[Int] = RV(PageSize))
 
 def initState() = State()
 
-def uuid(s: String): Option[UUID] = scala.util.Try(UUID.fromString(s)).toOption
+/** 一度に受け取る件数（続きは「さらに表示」で取る）. ゲストが受け取れるのは GuestMax 件まで（サーバーの上限）. */
+val PageSize = 50
+val GuestMax = 100
 
 def mounted(s: State, props: Props): Unit = {
   val q = Router.query.v
   s.q := q.getOrElse("q", "")
-  s.cat := q.get("category").flatMap(uuid)
-  s.tagSel := q.get("tag").toList.flatMap(_.split(',')).flatMap(uuid)
+  s.cat := q.get("category").flatMap(Uuids.parse)
+  s.tagSel := q.get("tag").toList.flatMap(_.split(',')).flatMap(Uuids.parse)
   s.status := q.getOrElse("status", "")
   // 「/」で検索の欄へ（入力中は除く）
   useEventListener[dom.KeyboardEvent](dom.document, "keydown") { e =>
@@ -44,18 +46,30 @@ def mounted(s: State, props: Props): Unit = {
   }
 }
 
-/** 条件を URL に残して探す. */
+/** 条件を URL に残して探す（条件が変わったら、最初の PageSize 件から）. */
 def search(s: State, props: Props): Unit = {
+  s.limit := PageSize
+  fetch(s, props, keepOpen = false)
+}
+
+/** 続きを取る. */
+def more(s: State, props: Props): Unit = {
+  s.limit := s.limit.v + PageSize
+  fetch(s, props, keepOpen = true)
+}
+
+def fetch(s: State, props: Props, keepOpen: Boolean): Unit = {
   Router.setQuery(
     "q" -> Some(s.q.v.trim).filter(_.nonEmpty),
     "category" -> s.cat.v.map(_.toString),
     "tag" -> Option(s.tagSel.v.mkString(",")).filter(_.nonEmpty),
     "status" -> Some(s.status.v).filter(_.nonEmpty)
   )
-  Toasts.report(Api.search(props.slug, s.q.v.trim, s.cat.v.toList, s.tagSel.v, Some(s.status.v).filter(_.nonEmpty))) { r =>
+  val limit = if (Store.loggedIn.v) s.limit.v else math.min(s.limit.v, GuestMax)
+  Toasts.report(Api.search(props.slug, s.q.v.trim, s.cat.v.toList, s.tagSel.v, Some(s.status.v).filter(_.nonEmpty), limit)) { r =>
     s.result := Some(r)
     // 1件だけなら開いておく
-    s.open := (if (r.total == 1) (r.exact ++ r.fuzzy ++ r.loose).map(_.id).toSet else Set.empty)
+    if (!keepOpen) s.open := (if (r.total == 1) (r.exact ++ r.fuzzy ++ r.loose).map(_.id).toSet else Set.empty)
   }
 }
 
@@ -79,8 +93,12 @@ def clear(s: State, props: Props): Unit = { s.q := ""; s.cat := None; s.tagSel :
 def copyLink(props: Props, e: EntryDto): Unit =
   Dom.copy(dom.window.location.origin + Paths.entry(props.slug, e.id), "リンクをコピーしました")
 
-def canEdit(s: State) = s.db.mapC(_.exists(d => Role.atLeast(d.role, Role.Editor)))
-def canManage(s: State) = s.db.mapC(_.exists(d => Role.atLeast(d.role, Role.Manager)))
+// 埋め込み（iframe）の中では、ログインしていても編集・設定のボタンを出さない（ほかのページの枠の中で操作させない）
+def canEdit(s: State) = s.db.mapC(_.exists(d => !Store.embedded && Role.atLeast(d.role, Role.Editor)))
+def canManage(s: State) = s.db.mapC(_.exists(d => !Store.embedded && Role.atLeast(d.role, Role.Manager)))
+def shown(s: State) = s.result.mapC(_.map(r => r.exact.size + r.fuzzy.size + r.loose.size).getOrElse(0))
+def hasMore(s: State) = computed(shown(s).v < total(s).v && (Store.loggedIn.v || s.limit.v < GuestMax))
+def capped(s: State) = computed(shown(s).v < total(s).v && !Store.loggedIn.v && s.limit.v >= GuestMax)
 def groups(s: State) = s.result.mapC(_.toList.flatMap(r =>
   List(("", r.exact), ("近いもの（文字の並びが合うもの）", r.fuzzy), ("似ているもの", r.loose)).filter(_._2.nonEmpty)))
 def total(s: State) = s.result.mapC(_.map(_.total).getOrElse(0))
@@ -90,7 +108,6 @@ def catClass(s: State, id: Option[UUID]) = s.cat.mapC(c => if (c == id) "chip ac
 def tagClass(s: State, id: UUID) = s.tagSel.mapC(l => if (l.contains(id)) "chip active" else "chip")
 def isOpen(s: State, id: UUID) = s.open.mapC(_.contains(id))
 def dbs(s: State) = s.db.mapC(_.toList)
-def embedded: Boolean = Router.query.v.get("embed").contains("1")
 </script>
 
 <template>
@@ -126,8 +143,8 @@ def embedded: Boolean = Router.query.v.get("embed").contains("1")
           <option value="">公開と下書き</option><option value="published">公開だけ</option><option value="draft">下書きだけ</option>
         </select>
         <a v-if="filtered(s)" href="#" @click.prevent="clear(s, props)">条件を消す</a>
-        <a v-if="!embedded" :href="Api.exportUrl(props.slug, false)" download>Excel</a>
-        <a v-if="!embedded" :href="Api.exportUrl(props.slug, true)" download>CSV</a>
+        <a v-if="!Store.embedded" :href="Api.exportUrl(props.slug, false)" download>Excel</a>
+        <a v-if="!Store.embedded" :href="Api.exportUrl(props.slug, true)" download>CSV</a>
       </div>
       <div v-if="nothing(s)" class="empty card">
         <p>見つかりませんでした。言い回しを変えるか、語を減らしてみてください。</p>
@@ -161,6 +178,8 @@ def embedded: Boolean = Router.query.v.get("embed").contains("1")
           </div>
         </article>
       </section>
+      <div v-if="hasMore(s)" class="more"><button @click="more(s, props)">さらに表示（{{ shown(s) }} / {{ total(s) }} 件）</button></div>
+      <p v-if="capped(s)" class="muted small more">{{ shown(s) }} / {{ total(s) }} 件を表示しています。語・分類・タグで絞り込んでください。</p>
     </div>
   </div>
 </template>
@@ -190,4 +209,5 @@ def embedded: Boolean = Router.query.v.get("embed").contains("1")
 .note { margin: .6rem 0 0 2.2rem; padding: .5rem .7rem; background: var(--side); border-radius: 7px; font-size: .9rem; }
 .memo { margin: .5rem 0 0 2.2rem; padding: .5rem .7rem; border: 1px dashed var(--warn); border-radius: 7px; font-size: .88rem; }
 .foot { margin-top: .6rem; flex-wrap: wrap; gap: .4rem; }
+.more { text-align: center; margin: .8rem 0; }
 </style>

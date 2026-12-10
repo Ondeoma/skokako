@@ -14,9 +14,6 @@ object Config {
   private def commaList(name: String): List[String] =
     opt(name).toList.flatMap(_.split(',').map(_.trim).filter(_.nonEmpty))
 
-  private def hostOf(url: String): Option[String] =
-    scala.util.Try(java.net.URI.create(url).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
-
   def load: IO[AppConfig] = IO.fromEither(
     (for {
       dbUrl <- required("DATABASE_URL")
@@ -40,12 +37,6 @@ object Config {
           )))
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
-      }
-      secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length >= 16 => Right(s)
-        case Some(_) => Left("APP_SECRET は16文字以上にしてください")
-        case None if devLogin => Right("skokako-development-secret")
-        case None => Left("APP_SECRET（16文字以上の秘密の値）を設定してください")
       }
       clients <- sbirds.oauth.OAuthClient.fromEnv(sbirds.oauth.OAuthClient.Rules(itemError =
         "OAUTH_CLIENTS の各要素には id・secret（16文字以上）・redirectUri（https://。開発中は http://localhost:…/ も可）を指定してください"
@@ -71,11 +62,10 @@ object Config {
           oauthClients = clients,
           // ログインしなくても使える入口の、IP ごとの1分あたりの回数（0 なら制限しない）
           rateLimit = rate,
-          // ゲスト（ログインしていない人）の検索・書き出しの回数
+          // ゲスト（認証できなかった要求）の検索・書き出しの回数
           rateLimitSearch = int("RATE_LIMIT_SEARCH").getOrElse(60)
         ),
         staticDir = opt("STATIC_DIR"),
-        appSecret = secret,
         nodeId = opt("NODE_ID").getOrElse(java.net.InetAddress.getLocalHost.getHostName + "-" +
           java.util.UUID.randomUUID().toString.take(8))
       )

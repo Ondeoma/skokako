@@ -14,8 +14,15 @@ import skokako.shared.*
 import java.time.Instant
 import java.util.UUID
 
-/** 自分の情報・APIキー、ユーザーの一覧、管理画面（ユーザー・監査ログ）。 */
-final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirectory, val sessions: SessionAuth)
+/**
+ * 自分の情報・APIキー、ユーザーの一覧、管理画面（ユーザー・監査ログ）。
+ * canPick は、公開範囲の相手の候補（ユーザーの一覧）を見られるか（QaService.canPickPrincipals）。
+ */
+final class UserRoutes(users: UserStore,
+                       activity: ActivityStore,
+                       idp: IdpDirectory,
+                       val sessions: SessionAuth,
+                       canPick: AuthSession => IO[Boolean])
   extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -39,8 +46,9 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirect
     sessionOnly(req)(s =>
       body[CreateApiKeyReq](req) { r =>
         val scopes = r.scopes.map(_.trim.toLowerCase).distinct
-        if r.name.trim.isEmpty then err(ErrorCode.NameRequired)
-        else if r.name.trim.length > 100 then err(ErrorCode.NameTooLong)
+        val name = r.name.replace("\u0000", "").trim
+        if name.isEmpty then err(ErrorCode.NameRequired)
+        else if name.length > 100 then err(ErrorCode.NameTooLong)
         else if r.expiresInDays.exists(d => d < 0 || d > 3650) then err(ErrorCode.ApiKeyExpiryTooLong)
         else if scopes.isEmpty || !scopes.forall(ApiScope.all.contains) then
           err(ErrorCode.ApiKeyScopeInvalid)
@@ -48,7 +56,7 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirect
         else {
           val (key, prefix) = ApiKeys.generate()
           val exp = r.expiresInDays.filter(_ > 0).map(d => Instant.now().plusSeconds(d.toLong * 86400))
-          users.createKey(s.user.id, r.name.trim, prefix, Crypto.sha256(key), scopes, exp).flatMap { info =>
+          users.createKey(s.user.id, name, prefix, Crypto.sha256(key), scopes, exp).flatMap { info =>
             activity.audit(
               Some(s.user.id),
               "web",
@@ -71,14 +79,20 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirect
       }
     )
 
+  /** 公開範囲の相手の候補. 画面から、データベースの管理者（かシステムの管理者）だけ. */
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req) { _ =>
-      val q = param(req, "q")
-      // IdP にいて、まだ skokako にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
-      idp.preload(q.getOrElse(""))(u => users.preRegister(u.sub, u.name, u.email)) *>
-        users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
-          Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
-        )
+    authed(req) { s =>
+      canPick(s).ifM(
+        {
+          val q = param(req, "q")
+          // IdP にいて、まだ skokako にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
+          idp.preload(q.getOrElse(""))(u => users.preRegister(u.sub, u.name, u.email)) *>
+            users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
+              Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
+            )
+        },
+        err(ErrorCode.DatabaseManagerOnly)
+      )
     }
 
   private def getAdminUsers(req: Request[IO]): IO[Response[IO]] =

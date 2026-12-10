@@ -41,7 +41,7 @@ def visOpts: List[(String, String)] = Visibility.all.map(v => v -> Visibility.la
     </form>
     <div v-if="empty(s)" class="empty card">
       <img :src='AppNames.logo("/logo.svg").v' alt="" height="96" class="brand-logo">
-      <p v-if="Store.isAdmin">データベースはまだありません。「新しいデータベース」から作り、QA を書くか、Excel・CSV（qa-manager の書き出しも可）を取り込んでください。</p>
+      <p v-if="Store.isAdmin">データベースはまだありません。「新しいデータベース」から作り、QA を書くか、Excel・CSV を取り込んでください。</p>
       <p v-else-if="Store.loggedIn">見られるデータベースはまだありません。管理者に、見る権利をもらってください。</p>
       <p v-else>公開しているデータベースはありません。社内の QA は、ログインすると見られます。</p>
       <button v-if="!Store.loggedIn.v" class="primary" @click="Store.login()">ログイン</button>
