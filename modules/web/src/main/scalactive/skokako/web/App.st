@@ -35,7 +35,8 @@ def needsLogin: Boolean = {
 
 def mounted(s: State): Unit = {
   Fallback.install(routes)
-  Api.clientConfig().foreach(c => Store.config := Some(c))
+  val config = Api.clientConfig()
+  config.foreach(c => Store.config := Some(c))
   if (dom.window.location.pathname.startsWith("/login")) s.ready := true
   else {
     // 独自のドメインで開いたときは、そのデータベースを最初の画面にする
@@ -50,10 +51,22 @@ def mounted(s: State): Unit = {
         Observe.setUser(me.id.toString)
         site.foreach(_ => s.ready := true)
       case Failure(_) =>
-        if (needsLogin) Store.login() else site.foreach(_ => s.ready := true)
+        if (needsLogin) Store.login()
+        else {
+          site.foreach(_ => s.ready := true)
+          config.foreach(signInIfSso)
+        }
     }
   }
 }
+
+/**
+ * ゲストとして開いたとき: sruru でこのサービスを使えるアカウントを使用中なら、そのまま入る（sruru のポータルから開いたときなど）.
+ * 埋め込み（iframe）と独自のドメインでは行わない（sruru の Cookie・ログインの戻り先が合わないため）.
+ */
+def signInIfSso(c: ClientConfigDto): Unit =
+  c.sso.filter(_ => !embedded && c.publicUrl.stripSuffix("/") == dom.window.location.origin)
+    .foreach((iss, aud) => sbirds.web.Sso.signInIfActive(iss, aud))
 
 def logout(): Unit = Api.logout().onComplete(r => dom.window.location.href = r.getOrElse("/"))
 

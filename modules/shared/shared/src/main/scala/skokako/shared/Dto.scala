@@ -63,8 +63,12 @@ final case class AuditDto(id: Long,
                           detail: Json) derives Encoder.AsObject, Decoder
 
 /** 画面の初期設定. publicUrl は本来の URL（独自のドメインで開いたときに、ログインはこちらで行う）. */
-final case class ClientConfigDto(devLogin: Boolean, version: String, publicUrl: String) derives Encoder.AsObject,
-    Decoder
+/** 画面の初期設定. sso は IdP（sruru）の issuer と、このサービスの client_id（ゲストのときに sruru のアカウントを確かめる）. */
+final case class ClientConfigDto(devLogin: Boolean,
+                                 version: String,
+                                 publicUrl: String,
+                                 sso: Option[(String, String)] = None)
+  derives Encoder.AsObject, Decoder
 
 /** 開いているドメイン（Host）に結び付いた QA データベース（独自のドメインで運用するとき. なければ None）. */
 final case class SiteDto(database: Option[String], name: Option[String]) derives Encoder.AsObject, Decoder

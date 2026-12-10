@@ -13,6 +13,7 @@ import skokako.shared.*
 
 /** ログイン（OIDC・開発用）・ログアウト。 */
 final class AuthRoutes(oidc: Option[OidcClient],
+                       sso: Option[(String, String)],
                        users: UserStore,
                        activity: ActivityStore,
                        val sessions: SessionAuth,
@@ -122,7 +123,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
     }
 
   private def getClientConfig(): IO[Response[IO]] =
-    Ok(ClientConfigDto(cfg.devLogin && oidc.isEmpty, cfg.version, cfg.publicUrl))
+    Ok(ClientConfigDto(cfg.devLogin && oidc.isEmpty, cfg.version, cfg.publicUrl, sso.filter(_ => oidc.isDefined)))
 
   /** ログイン後に戻る先（同じサイトのパスだけ）。 */
   private def safeReturn(s: Option[String]): String =

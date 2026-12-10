@@ -66,7 +66,7 @@ object Main extends IOApp.Simple {
             s"ok ${cfg.nodeId}",
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
-            new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
+            new AuthRoutes(oidc, cfg.oidc.map(o => (o.issuer, o.clientId)), users, activity, sess, cfg.api).routes <+>
             new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new QaRoutes(svc, users, sess).routes <+>
             new OAuthRoutes(
