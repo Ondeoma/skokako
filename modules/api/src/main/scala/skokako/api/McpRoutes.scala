@@ -118,10 +118,11 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     },
     Tool(
       "search_qa",
-      "QA を探す。語を空白で区切ると、すべて含むものを探す（表記の揺れ〈全角・半角、カタカナ・ひらがな〉はそろえ、言い回しが少し違うものも弱い一致として返す）。",
+      "QA を探す。語を空白で区切ると、すべて含むものを探す（表記の揺れ〈全角・半角、カタカナ・ひらがな〉はそろえ、言い回しが少し違うものも弱い一致として返す）。" +
+        "database を省くと、見られるデータベースをまとめて探す（公開した QA だけ。どのデータベースにあるか分からないときはまずこれ）。",
       schema(
-        List("database"),
-        dbArg,
+        Nil,
+        "database" -> str("データベースの slug（省くと、見られるデータベースをまとめて探す）"),
         "query" -> str("探す語"),
         "category" -> str("分類の名前で絞る"),
         "tags" -> Json.obj("type" -> "array".asJson, "items" -> Json.obj("type" -> "string".asJson)),
@@ -130,7 +131,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       readOnly = true
     ) {
       (call, a) =>
-        need(a, "database").withArgs { slug =>
+        opt(a, "database").filter(_.nonEmpty).fold(searchAll(call, a)) { slug =>
           (ids(call, slug, "categories", opt(a, "category").toList), ids(call, slug, "tags", strs(a, "tags"))).tupled
             .flatMap {
               case (Right(cs), Right(ts)) =>
@@ -147,6 +148,29 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
               case (Left(e), _) => IO.pure(Left(e))
               case (_, Left(e)) => IO.pure(Left(e))
             }
+        }
+    },
+    Tool(
+      "list_categories",
+      "データベースの分類とタグの一覧（search_qa の category・tags に渡す名前を確かめる）。",
+      schema(List("database"), dbArg),
+      readOnly = true
+    ) {
+      (call, a) =>
+        need(a, "database").withArgs { slug =>
+          (
+            call(Method.GET, path("api", "databases", slug, "categories")),
+            call(Method.GET, path("api", "databases", slug, "tags"))
+          ).mapN { (cs, ts) =>
+            for { c <- cs; t <- ts } yield {
+              def names(j: Json) =
+                j.asArray.toList.flatten.map(s(_, "name")).filter(_.nonEmpty) match {
+                  case Nil => "（なし）"
+                  case ns => ns.mkString("、")
+                }
+              s"分類: ${names(c)}\nタグ: ${names(t)}"
+            }
+          }
         }
     },
     Tool(
@@ -232,6 +256,24 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     }
   )
 
+  /** 見られるデータベースをまとめて探す（search_qa で database を省いたとき）. */
+  private def searchAll(call: Caller, a: ACursor): Result = {
+    val u = path("api", "search")
+      .withQueryParam("q", opt(a, "query").getOrElse(""))
+      .withQueryParam("limit", math.min(50, a.get[Int]("limit").getOrElse(10)))
+    call(Method.GET, u).map(_.flatMap(_.as[List[DatabaseHitsDto]].left.map(_.getMessage)).map { hs =>
+      if hs.isEmpty then "（見つかりませんでした）"
+      else
+        hs.map { h =>
+          val r = h.result
+          val es = (r.exact.map("一致" -> _) ++ r.fuzzy.map("近い" -> _) ++ r.loose.map("似ている" -> _))
+          (s"## ${h.name}（slug=${h.slug}）${r.total} 件" :: es.map((l, e) => s"〔$l〕" + entryText(h.slug)(e))).mkString(
+            "\n"
+          )
+        }.mkString("\n\n")
+    })
+  }
+
   // ------------------------------------------------------------------ MCP の枠（sbirds.mcp.McpServer）に差し込む、skokako の部分
 
   private lazy val host = new McpServer.Host[AuthSession, Caller] {
@@ -255,7 +297,9 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     def canWrite(s: AuthSession) = s.canWrite
     def instructions(s: AuthSession) =
       "skokako（QA データベース）の質問と回答を探し、読み書きするツールです。" +
-        "list_databases でデータベースを、search_qa で QA を探し、get_qa で 1 件を読みます。編集者は create_qa・update_qa で QA を作り、変えられます。" +
+        "search_qa で QA を探し（database を省くと、見られるデータベースをまとめて探す）、get_qa で 1 件を読みます。" +
+        "list_databases でデータベースを、list_categories で分類とタグを確かめられます。" +
+        "QA の答えを人に伝えるときは、その QA の URL を添えてください。編集者は create_qa・update_qa で QA を作り、変えられます。" +
         "専用のツールがない操作は list_api_endpoints で REST API を調べ、call_api で行えます。権限はこの APIキーの持ち主と同じです。"
   }
 }

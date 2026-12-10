@@ -208,6 +208,9 @@ final case class SaveEntryReq(categoryId: Option[UUID],
 final case class SearchResultDto(exact: List[EntryDto], fuzzy: List[EntryDto], loose: List[EntryDto], total: Int)
   derives Encoder.AsObject, Decoder
 
+/** 見られるデータベースをまとめて探した結果（データベースごと. 見つかったものだけ、一致の強いものが多い順）. */
+final case class DatabaseHitsDto(slug: String, name: String, result: SearchResultDto) derives Encoder.AsObject, Decoder
+
 /** QA の変更の履歴. snapshot は変更した後の中身（削除は None）. */
 final case class RevisionDto(id: Long,
                              at: Timestamp,

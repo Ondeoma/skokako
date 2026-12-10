@@ -6,6 +6,7 @@ skokako が兄弟のサービスとやり取りする向きと、それぞれの
 |---|---|---|---|
 | sruru（IdP） | skokako → sruru | OIDC ログイン。名前・メール・グループ・アイコン（`picture`）を受け取る。公開範囲の相手の候補に、sruru の利用者を出す | `OIDC_*`・`ADMIN_GROUPS` |
 | skorimako | skokako → skorimako | ログ・トレース・メトリクス（OTLP）、ブラウザの観測（RUM） | `OTEL_EXPORTER_OTLP_*`・`SKORIMAKO_RUM_*` |
+| skakapo（AI エージェント） | skakapo → skokako | 利用者の権限で QA を探して読み、編集者なら作る・直す（OAuth + MCP） | `OAUTH_CLIENTS`、skakapo の管理画面の「サービス」 |
 | skiwi など | 相手 → skokako | 見ている本人の権限で QA を探して読む（OAuth + 読み取りの API） | `OAUTH_CLIENTS` |
 
 ## 1. sruru（OIDC・アイコン・グループ）
@@ -47,7 +48,29 @@ skokako が OAuth 2.0 の認可サーバー、相手のサービスがクライ�
   - `GET /api/databases/{slug}/search?q=…&limit=…` → `{"exact": [...], "fuzzy": [...], "loose": [...], "total"}`（QA は `questions`・`answer`・`note`・`category`・`tags`・`no`）
   - `GET /api/databases/{slug}/entries/{ID}` → QA を 1 件
 
-## 4. qa-manager からの移行
+## 4. skakapo（AI エージェント）
+
+skakapo は、利用者の依頼を受けて各サービスを MCP で使う。skokako では、社内の決まりや製品の FAQ を探して答える・回答集に QA を足すのに使う。
+
+1. skokako の `OAUTH_CLIENTS` に skakapo を登録する（`write` を入れると、編集者の利用者は QA を作る・直すこともできる）。
+   ```json
+   {"id":"skakapo","secret":"(16文字以上のランダムな値)","redirectUri":"https://skakapo.example.com/api/connections/callback","name":"skakapo","scopes":["read","write"]}
+   ```
+2. skakapo の管理画面の「サービス」→ skokako に、URL・クライアントの ID・シークレットを入れる（「以下の URL を推論して入力」で `/mcp`・`/oauth/authorize`・`/oauth/token` が入る）。
+3. 各利用者が skakapo の「連携」で skokako を許可する。トークンはその人の API キー（「skakapo 連携」）で、見られるデータベースだけを扱う。
+
+MCP のツール（`POST /mcp`）:
+
+| ツール | 内容 |
+|---|---|
+| `search_qa` | QA を探す。`database` を省くと、見られるデータベースをまとめて探す（公開した QA だけ。`GET /api/search`） |
+| `get_qa`・`list_databases`・`list_categories` | QA を 1 件読む・データベースの一覧・分類とタグの一覧 |
+| `create_qa`・`update_qa` | QA を作る・変える（編集者。`write` のトークンだけ） |
+| `list_api_endpoints`・`call_api` | そのほかの操作を REST API で行う（取り込み・Excel の書き出しは除く） |
+
+MCP の `instructions` で、答えを伝えるときに QA の URL を添えるよう伝えている。
+
+## 5. qa-manager からの移行
 
 qa-manager の「エクスポート」で書き出した Excel（列: 内部ID・システム・質問1〜5・回答・備考・タグ1〜5）を、データベースの「設定」→「取り込み・書き出し」で取り込む。
 

@@ -27,6 +27,7 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
     case req @ GET -> Root / "api" / "groups" => getGroups(req)
     case req @ GET -> Root / "api" / "databases" => getDatabases(req)
     case req @ POST -> Root / "api" / "databases" => postDatabase(req)
+    case req @ GET -> Root / "api" / "search" => getSearchAll(req)
     case req @ GET -> Root / "api" / "databases" / DbSeg(db) => getDatabase(req, db)
     case req @ DELETE -> Root / "api" / "databases" / DbSeg(db) => deleteDatabase(req, db)
     case req @ GET -> Root / "api" / "databases" / DbSeg(db) / "settings" => getSettings(req, db)
@@ -116,6 +117,9 @@ final class QaRoutes(svc: QaService, users: UserStore, val sessions: SessionAuth
       scala.util.Try(UUID.fromString(s.trim)).toOption
     )
       .toList.distinct.take(50)
+
+  private def getSearchAll(req: Request[IO]): IO[Response[IO]] =
+    viewer(req)(who => svc.searchAll(who, param(req, "q").getOrElse(""), intParam(req, "limit", 10, 50)).flatMap(Ok(_)))
 
   private def getSearch(req: Request[IO], db: String): IO[Response[IO]] =
     viewer(req)(who =>

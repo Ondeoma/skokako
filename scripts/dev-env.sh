@@ -6,5 +6,6 @@ export DEV_LOGIN=true
 export RATE_LIMIT_AUTH=${RATE_LIMIT_AUTH:-300} RATE_LIMIT_PUBLIC=${RATE_LIMIT_PUBLIC:-1000} RATE_LIMIT_SEARCH=${RATE_LIMIT_SEARCH:-1000}
 # テスト（sbt test）で DB を使うもの
 export TEST_DATABASE_URL=jdbc:postgresql://localhost:54475/skokako_test
-# skokako を使う兄弟のサービス（skiwi のページに QA を出す。開発用の値。本番では secret をランダムな値にする）
-export OAUTH_CLIENTS='[{"id":"skiwi","secret":"skiwi-dev-secret-0123456789","redirectUri":"http://localhost:5173/api/integrations/skokako/callback","name":"skiwi","scopes":["read"]}]'
+# skokako を使う兄弟のサービス（skiwi のページに QA を出す・skakapo〈エージェント〉が利用者の権限で QA を探して読み書きする。
+# 開発用の値。本番では secret をランダムな値にする）
+export OAUTH_CLIENTS='[{"id":"skiwi","secret":"skiwi-dev-secret-0123456789","redirectUri":"http://localhost:5173/api/integrations/skokako/callback","name":"skiwi","scopes":["read"]},{"id":"skakapo","secret":"skakapo-dev-secret-0123456789","redirectUri":"http://localhost:5199/api/connections/callback","name":"skakapo","scopes":["read","write"]}]'

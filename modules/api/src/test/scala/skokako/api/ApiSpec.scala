@@ -197,6 +197,9 @@ class ApiSpec extends DbSuite {
       _ = assertEquals(g2.exact.head.internalNote, None)
       all <- call(e, Method.GET, s"/api/databases/$s/search", None).map(_._2.as[SearchResultDto].toOption.get)
       _ = assertEquals(all.total, 1) // 下書きはゲストに出さない
+      cross <- call(e, Method.GET, "/api/search?q=%E7%B2%BE%E7%AE%97%E6%96%B9%E6%B3%95", None)
+        .map(_._2.as[List[DatabaseHitsDto]].toOption.get) // まとめて探す（ゲスト. 見られるデータベースだけ）
+      _ = assertEquals(cross.find(_.slug == s).map(_.result.exact.map(_.id)), Some(List(id)))
       byEditor <- call(
         e,
         Method.GET,
@@ -339,6 +342,11 @@ class ApiSpec extends DbSuite {
       f2 <-
         tool(kr, "search_qa", Json.obj("database" -> s.asJson, "query" -> "有給申請".asJson, "tags" -> List("人事").asJson))
       _ = assert(!f2._1 && f2._2.contains("【近い】") && f2._2.contains("A: 前日までに"), f2._2)
+      // database を省くと、見られるデータベースをまとめて探す（公開した QA だけ）
+      f3 <- tool(kr, "search_qa", Json.obj("query" -> "有給の申請".asJson))
+      _ = assert(!f3._1 && f3._2.contains(s"slug=$s") && f3._2.contains("〔一致〕"), f3._2)
+      lc <- tool(kr, "list_categories", Json.obj("database" -> s.asJson))
+      _ = assert(!lc._1 && lc._2.contains("タグ: ") && lc._2.contains("人事"), lc._2)
       ro <-
         tool(kr, "create_qa", Json.obj("database" -> s.asJson, "questions" -> List("q").asJson, "answer" -> "a".asJson))
       _ = assert(ro._1, ro._2)

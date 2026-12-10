@@ -23,6 +23,11 @@ object ApiCatalog {
       s"$Db/settings",
       "設定を変える {name?, slug?, description?, visibility?, access?: [{kind: user|group, principal: ユーザーの ID かグループの名前, role: viewer|editor|manager}]（全体を置き換え）, domains?: [ホスト名]}"
     ),
+    Endpoint(
+      "GET",
+      "/api/search?q=&limit=",
+      "見られるデータベースをまとめて QA を探す（公開した QA だけ. データベースごとに limit 件まで. 見つかったデータベースだけを返す）"
+    ),
     Endpoint("GET", s"$Db/categories", "分類の一覧（count は見られる QA の数）"),
     Endpoint("POST", s"$Db/categories", "分類を作る {name, sort?}（編集者）"),
     Endpoint("PUT", s"$Db/categories/{id}", "分類を変える {name, sort?}"),

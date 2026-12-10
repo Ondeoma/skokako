@@ -29,6 +29,7 @@ object RateLimits {
       {
         case req @ Path("api" :: "databases" :: _ :: ("search" | "export.csv" | "export.xlsx") :: Nil)
             if anonymous(req, cookieName) => search
+        case req @ Path("api" :: "search" :: Nil) if anonymous(req, cookieName) => search
       }
     }
 }

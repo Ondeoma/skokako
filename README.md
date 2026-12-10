@@ -19,7 +19,8 @@ skokako（コーカコー）は、質問と回答をまとめて、すぐ探せ�
   **qa-manager の書き出し（内部ID・システム・質問1〜5・回答・備考・タグ1〜5）もそのまま取り込める**（内部ID が番号に、システムが分類になる）
 - **埋め込み**: 検索の画面を iframe で社内のポータルなどに埋め込める（`/d/{URL の名前}?embed=1`）
 - **API・AI**: ユーザーごとのスコープ付き API キー、REST API、MCP（AI から QA を探す・読む・書く）
-- **兄弟のサービスとの連携**: ログイン・アイコン・グループは **sruru**（IdP）、観測は **skorimako**、**skiwi** などは OAuth で QA を読める（[docs/integrations.md](docs/integrations.md)）
+- **兄弟のサービスとの連携**: ログイン・アイコン・グループは **sruru**（IdP）、観測は **skorimako**。**skakapo**（AI エージェント）は OAuth と MCP で、
+  利用者の権限で見られるデータベースをまとめて探し、QA を読み書きできる。**skiwi** なども OAuth で QA を読める（[docs/integrations.md](docs/integrations.md)）
 - **PWA**: ホーム画面に追加できる
 - **冗長化**: アプリはステートレスで、複数ノードで動く（下の「冗長構成」）
 - レスポンシブ対応、ダークモード
@@ -90,7 +91,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' skokako.app.Main
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`。公開範囲のグループに使う） |
 | `ADMIN_GROUPS` | 管理者にする IdP のグループ（カンマ区切り）。管理者はデータベースを作れ、すべてのデータベースの管理者になる |
 | `TIMEZONE` | 新しいユーザーの既定のタイムゾーン（既定 `Asia/Tokyo`） |
-| `OAUTH_CLIENTS` | skokako の QA を読む兄弟のサービス（skiwi など）。JSON の配列 |
+| `OAUTH_CLIENTS` | skokako を使う兄弟のサービス（skakapo・skiwi など）。JSON の配列 `[{"id":"skakapo","secret":"…(16文字以上)","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと read だけ） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`・`OTEL_EXPORTER_OTLP_HEADERS` | skorimako へログ・トレース・メトリクスを送る |
 | `SKORIMAKO_RUM_URL`・`SKORIMAKO_RUM_TOKEN` | ブラウザの観測（表示の速さ・JavaScript のエラー） |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC`・`RATE_LIMIT_SEARCH` | IP ごとの1分あたりの回数の上限（ログインと OAuth の認可の画面 20・OAuth のトークン 120・**ゲストの検索と書き出し 60**。0 なら制限しない。ノードごとに数える） |
@@ -130,13 +131,14 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' skokako.app.Main
 | API | 内容 |
 |---|---|
 | `GET /api/databases`・`POST /api/databases` | 見られるデータベースの一覧・作成（管理者） |
+| `GET /api/search?q=&limit=` | 見られるデータベースをまとめて探す（公開した QA だけ） |
 | `GET`・`PATCH /api/databases/{slug}/settings` | 設定（公開範囲・相手・ドメイン。データベースの管理者） |
 | `GET /api/databases/{slug}/search?q=&category=&tag=` | QA を探す（ゲストも、公開範囲に応じて） |
 | `POST /api/databases/{slug}/entries`・`GET`・`PUT`・`DELETE …/entries/{ID}` | QA の作成・読み出し・変更・削除 |
 | `GET …/categories`・`…/tags` | 分類・タグ |
 | `GET …/export.xlsx`・`…/export.csv`・`POST …/import?dryRun=true` | 書き出し・取り込み |
 
-- **MCP**: `POST /mcp`（Streamable HTTP。認証は API キー）。ツールは `list_databases`・`search_qa`・`get_qa`・`create_qa`・`update_qa`・`get_me`・
+- **MCP**: `POST /mcp`（Streamable HTTP。認証は API キー）。ツールは `list_databases`・`search_qa`（`database` を省くとまとめて探す）・`get_qa`・`list_categories`・`create_qa`・`update_qa`・`get_me`・
   `list_api_endpoints`・`call_api`。各ツールは REST API をそのキーで内部から呼ぶので、権限・スコープ・監査は REST API と同じです。
 
 ```bash

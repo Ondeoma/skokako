@@ -23,6 +23,9 @@ final case class Opened(db: QaDatabase, role: String) {
  */
 final class QaService(store: QaStore, activity: ActivityStore) {
 
+  /** まとめて探すときに見るデータベースの数の上限. */
+  private val MaxCrossSearch = 50
+
   private def fail[A](code: ErrorCode, detail: String | Null = null): Either[AppError, A] =
     Left(AppError(code, Option(detail)))
 
@@ -265,6 +268,23 @@ final class QaService(store: QaStore, activity: ActivityStore) {
         SearchResultDto(ex, fz, loose.take(limit - ex.size - fz.size), ranked.size)
       }
     })
+
+  /**
+   * 見られるデータベースをまとめて探す（AI エージェントや兄弟のサービスが、どのデータベースにあるか知らずに探すため）.
+   * 公開した QA だけを対象にし、データベースごとに limit 件まで. 見つかったデータベースだけを、一致の強いものが多い順に返す.
+   */
+  def searchAll(who: Option[AuthSession], q: String, limit: Int): IO[List[DatabaseHitsDto]] =
+    list(who).flatMap(_.take(MaxCrossSearch).traverse { d =>
+      search(
+        d.slug,
+        who,
+        q,
+        Nil,
+        Nil,
+        Some(EntryStatus.Published),
+        limit
+      ).map(_.toOption.map(DatabaseHitsDto(d.slug, d.name, _)))
+    }).map(_.flatten.filter(_.result.total > 0).sortBy(h => (-h.result.exact.size, -h.result.total)))
 
   def entry(slug: String, id: UUID, who: Option[AuthSession]): Res[EntryDto] =
     open(slug, who).flatMap(_.flatTraverse(o =>
