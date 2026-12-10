@@ -251,8 +251,9 @@ def embedCode(props: Props): String =
 
       <section class="panel">
         <h2>埋め込み</h2>
-        <p class="muted small">社内のポータルなどに、検索の画面を埋め込めます（公開範囲は、見る人のログインに従います）。</p>
-        <textarea class="code" readonly rows="2">{{ embedCode(props) }}</textarea>
+        <p class="muted small">次のコードを、社内のポータルなどの HTML に貼ると、このデータベースの検索の画面が出ます。</p>
+        <div class="row"><code class="grow keytext">{{ embedCode(props) }}</code><button class="small" @click="Dom.copy(embedCode(props))">コピー</button></div>
+        <p class="muted small">同じドメインのページでは、skokako にログイン済みの人にはその人が見られる QA が出ます。別のドメインのページや未ログインの人には、ゲストに公開した QA だけが出ます（埋め込んだ画面の中ではログインできません）。</p>
       </section>
 
       <section class="panel danger-zone">
