@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="skokako">
+  <rect width="160" height="160" rx="36" fill="#FFF4D6"/>
+  <path d="M80 31q-12-13-4-27q14 7 4 27z" fill="#2E6FBF"/><path d="M80 31q13-10 21-4q-8 12-21 4z" fill="#6FA4E8"/>
+  <circle cx="80" cy="80" r="50" fill="#6B7F93"/>
+  <path d="M36 66q6-34 44-36q38 2 44 36q-18-16-44-16q-26 0-44 16z" fill="#56697C"/>
+  <path d="M45 63q35-14 70 0" fill="none" stroke="#1E242C" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="66" cy="62" r="5" fill="#fff"/><circle cx="66" cy="62" r="3.2" fill="#13202E"/><circle cx="94" cy="62" r="5" fill="#fff"/><circle cx="94" cy="62" r="3.2" fill="#13202E"/>
+  <ellipse cx="55" cy="77" rx="7" ry="4" fill="#F4A3A3"/><ellipse cx="105" cy="77" rx="7" ry="4" fill="#F4A3A3"/>
+  <path d="M74 68q6-5 12 0q-1 10-6 14q-5-4-6-14z" fill="#23272F"/>
+  <circle cx="70" cy="86" r="5.5" fill="#2F6FD6"/><circle cx="90" cy="86" r="5.5" fill="#2F6FD6"/>
+  <path d="M24 98h46a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H46l-10 9v-9H24a8 8 0 0 1-8-8v-20a8 8 0 0 1 8-8z" fill="#fff" stroke="#D9CBB0" stroke-width="1.5"/>
+  <path d="M90 108h46a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8h-4v9l-10-9H90a8 8 0 0 1-8-8v-20a8 8 0 0 1 8-8z" fill="#2E6FBF"/>
+  <text x="47" y="127" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="22" fill="#2E6FBF">Q</text><text x="112" y="137" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="22" fill="#fff">A</text>
+  <circle cx="140" cy="112" r="10" fill="#33B679" stroke="#FFF4D6" stroke-width="2.5"/><path d="M135 111l3.5 3.5 7-7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="38" cy="96" rx="9" ry="6" fill="#6B7F93"/><ellipse cx="122" cy="104" rx="9" ry="6" fill="#6B7F93"/>
+</svg>

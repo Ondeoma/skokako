@@ -1,0 +1,4 @@
+package skokako.web.parts
+
+// sbirds-lib の画面の部品（.st からは skokako.web.parts.* として見える）
+export sbirds.web.parts.{AccountSwitcher, Avatar, Combo, DialogHost, Modal, PushToggle, ToastHost}

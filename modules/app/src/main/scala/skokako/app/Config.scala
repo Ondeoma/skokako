@@ -1,0 +1,84 @@
+package skokako.app
+
+import sbirds.http.Env.*
+import sbirds.db.*
+import cats.effect.*
+import skokako.api.*
+import sbirds.auth.OidcConfig
+import sbirds.http.RateLimitConfig
+
+/** 設定は環境変数から読む。 */
+object Config {
+
+  /** カンマ区切りの一覧（グループの名前は空白を含むことがあるので、Env.list と違って空白では区切らない）。 */
+  private def commaList(name: String): List[String] =
+    opt(name).toList.flatMap(_.split(',').map(_.trim).filter(_.nonEmpty))
+
+  private def hostOf(url: String): Option[String] =
+    scala.util.Try(java.net.URI.create(url).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
+
+  def load: IO[AppConfig] = IO.fromEither(
+    (for {
+      dbUrl <- required("DATABASE_URL")
+      dbUser <- required("DATABASE_USER")
+      dbPass <- required("DATABASE_PASSWORD")
+      pub <- required("PUBLIC_URL")
+      // 開発用のログインは名前だけでだれにでも（管理者にも）なれるので、手元（localhost）かプレビューで開くときだけ（sbirds.http.Env.devLogin）
+      devLogin <- devLogin(pub)
+      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      bind <- bindHost(devLogin)
+      oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
+        case (Some(_), Some(_), Some(_)) if devLogin =>
+          Left("DEV_LOGIN（開発用のログイン）は OIDC と同時には使えません。本番では DEV_LOGIN を外してください")
+        case (Some(i), Some(c), Some(s)) =>
+          Right(Some(OidcConfig(
+            i,
+            c,
+            s,
+            s"${pub.stripSuffix("/")}/auth/callback",
+            opt("OIDC_GROUPS_CLAIM").getOrElse("groups")
+          )))
+        case (None, None, None) if devLogin => Right(None)
+        case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
+      }
+      secret <- opt("APP_SECRET") match {
+        case Some(s) if s.length >= 16 => Right(s)
+        case Some(_) => Left("APP_SECRET は16文字以上にしてください")
+        case None if devLogin => Right("skokako-development-secret")
+        case None => Left("APP_SECRET（16文字以上の秘密の値）を設定してください")
+      }
+      clients <- sbirds.oauth.OAuthClient.fromEnv(sbirds.oauth.OAuthClient.Rules(itemError =
+        "OAUTH_CLIENTS の各要素には id・secret（16文字以上）・redirectUri（https://。開発中は http://localhost:…/ も可）を指定してください"
+      ))
+      rate <- RateLimitConfig.fromEnv()
+      tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
+        case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
+        case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
+      }
+    } yield {
+      val base = pub.stripSuffix("/")
+      AppConfig(
+        port = int("HTTP_PORT").getOrElse(8080),
+        bindHost = bind,
+        db = DbConfig(dbUrl, dbUser, dbPass, int("DATABASE_POOL_SIZE").getOrElse(10)),
+        oidc = oidc,
+        api = ApiConfig(
+          adminGroups = commaList("ADMIN_GROUPS").toSet,
+          cookieSecure = base.startsWith("https://"),
+          publicUrl = base,
+          devLogin = devLogin,
+          timezone = tz,
+          oauthClients = clients,
+          // ログインしなくても使える入口の、IP ごとの1分あたりの回数（0 なら制限しない）
+          rateLimit = rate,
+          // ゲスト（ログインしていない人）の検索・書き出しの回数
+          rateLimitSearch = int("RATE_LIMIT_SEARCH").getOrElse(60)
+        ),
+        staticDir = opt("STATIC_DIR"),
+        appSecret = secret,
+        nodeId = opt("NODE_ID").getOrElse(java.net.InetAddress.getLocalHost.getHostName + "-" +
+          java.util.UUID.randomUUID().toString.take(8))
+      )
+    }).left.map(new IllegalArgumentException(_))
+  )
+}

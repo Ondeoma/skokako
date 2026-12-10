@@ -1,0 +1,348 @@
+package skokako.api
+
+import cats.effect.*
+import cats.syntax.all.*
+import io.circe.Json
+import io.circe.syntax.*
+import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.headers.Authorization
+import org.http4s.implicits.*
+import sbirds.auth.Crypto
+import skokako.auth.ApiKeys
+import skokako.core.User
+import skokako.db.*
+import skokako.shared.*
+
+import java.util.UUID
+
+/** REST API・MCP を、ルートを通して確かめる（DB が要る）. */
+class ApiSpec extends DbSuite {
+
+  private val cfg = ApiConfig(Set.empty, cookieSecure = false, "https://skokako.example.com")
+
+  private final case class Env(app: HttpApp[IO], users: UserStore)
+
+  private def env(xa: doobie.Transactor[IO]): Env = {
+    val users = new UserStore(xa)
+    val activity = new ActivityStore(xa)
+    val sess = new SessionAuth(users, cfg)
+    val rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
+      new QaRoutes(new QaService(new QaStore(xa), activity), users, sess).routes
+    Env((rest <+> new McpRoutes(rest, sess, cfg.publicUrl).routes).orNotFound, users)
+  }
+
+  private def key(e: Env, u: User, scopes: List[String] = List("read", "write")): IO[String] = {
+    val (k, prefix) = ApiKeys.generate()
+    e.users.createKey(u.id, "test", prefix, Crypto.sha256(k), scopes, None).as(k)
+  }
+
+  private def admin(e: Env, name: String): IO[User] =
+    newUser(e.users, name).flatTap(u => e.users.update(u.id, Some(true), None))
+
+  private def send(e: Env, r: Request[IO], key: Option[String]): IO[(Status, Json)] =
+    e.app.run(key.fold(r)(k => r.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, k))))).flatMap(res =>
+      res.bodyText.compile.string.map(s => res.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
+    )
+
+  private def call(e: Env, method: Method, path: String, key: Option[String], body: Option[Json] = None)
+    : IO[(Status, Json)] = {
+    val r = Request[IO](method, Uri.unsafeFromString(path))
+    send(e, body.fold(r)(r.withEntity(_)), key)
+  }
+
+  /** ファイルを送る要求（本文は JSON にしない）. */
+  private def upload(path: String, text: String): Request[IO] =
+    Request[IO](Method.POST, Uri.unsafeFromString(path)).withBodyStream(fs2.Stream.emits(text.getBytes("UTF-8")))
+
+  private def slug() = s"t-${UUID.randomUUID().toString.take(8)}"
+
+  withDb("公開範囲: 公開はゲストも、社内はログインした人、限定は許した人だけ。見られないものは見つからない扱い") { xa =>
+    val e = env(xa)
+    val (pub, inner, lim) = (slug(), slug(), slug())
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a)
+      v <- newUser(e.users, "見る人"); kv <- key(e, v)
+      o <- newUser(e.users, "ほかの人"); ko <- key(e, o)
+      _ <- List(pub -> "public", inner -> "login", lim -> "restricted").traverse_((s, vis) =>
+        call(
+          e,
+          Method.POST,
+          "/api/databases",
+          Some(ka),
+          Some(Json.obj("name" -> s.asJson, "slug" -> s.asJson, "visibility" -> vis.asJson))
+        )
+          .map(r => assertEquals(r._1, Status.Created))
+      )
+      // 管理者でない人は作れない
+      _ <-
+        call(e, Method.POST, "/api/databases", Some(kv), Some(Json.obj("name" -> "x".asJson, "slug" -> slug().asJson)))
+          .map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$lim/settings",
+        Some(ka),
+        Some(Json.obj("access" ->
+          Json.arr(Json.obj("kind" -> "user".asJson, "principal" -> v.id.toString.asJson, "role" -> "viewer".asJson))))
+      ).map(r => assertEquals(r._1, Status.Ok, r._2.noSpaces))
+      guest <- call(
+        e,
+        Method.GET,
+        "/api/databases",
+        None
+      ).map(_._2.asArray.get.map(_.hcursor.get[String]("slug").toOption.get))
+      _ = assert(guest.contains(pub) && !guest.contains(inner) && !guest.contains(lim), guest)
+      seen <- call(
+        e,
+        Method.GET,
+        "/api/databases",
+        Some(kv)
+      ).map(_._2.asArray.get.map(_.hcursor.get[String]("slug").toOption.get))
+      _ = assert(seen.contains(pub) && seen.contains(inner) && seen.contains(lim))
+      _ <- call(e, Method.GET, s"/api/databases/$lim/search", Some(ko)).map(r => assertEquals(r._1, Status.NotFound))
+      _ <- call(e, Method.GET, s"/api/databases/$inner/search", None).map(r => assertEquals(r._1, Status.NotFound))
+      // 見る人は QA を書けない・設定を読めない
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/databases/$lim/entries",
+        Some(kv),
+        Some(Json.obj("questions" -> List("q").asJson, "answer" -> "a".asJson))
+      )
+        .map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- call(e, Method.GET, s"/api/databases/$lim/settings", Some(kv)).map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- List(pub, inner, lim).traverse_(s => call(e, Method.DELETE, s"/api/databases/$s", Some(ka)))
+    } yield ()
+  }
+
+  withDb("QA: 編集者が作る → ゲストが探す（下書きとメモは見えない）→ 変更の履歴 → 書き出し・取り込み") { xa =>
+    val e = env(xa)
+    val s = slug()
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a)
+      ed <- newUser(e.users, "編集者"); ke <- key(e, ed)
+      _ <- call(
+        e,
+        Method.POST,
+        "/api/databases",
+        Some(ka),
+        Some(Json.obj("name" -> "FAQ".asJson, "slug" -> s.asJson, "visibility" -> "public".asJson))
+      )
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$s/settings",
+        Some(ka),
+        Some(Json.obj("access" ->
+          Json.arr(Json.obj("kind" -> "user".asJson, "principal" -> ed.id.toString.asJson, "role" -> "editor".asJson))))
+      )
+      cat <- call(e, Method.POST, s"/api/databases/$s/categories", Some(ke), Some(Json.obj("name" -> "経費".asJson)))
+        .map(_._2.hcursor.get[UUID]("id").toOption.get)
+      made <- call(
+        e,
+        Method.POST,
+        s"/api/databases/$s/entries",
+        Some(ke),
+        Some(Json.obj(
+          "questions" -> List("交通費の精算方法は？", "  ", "電車代").asJson,
+          "answer" -> "月末までに申請してください".asJson,
+          "internalNote" -> "経理の担当は田中".asJson,
+          "categoryId" -> cat.asJson
+        ))
+      )
+      _ = assertEquals(made._1, Status.Created, made._2.noSpaces)
+      id = made._2.hcursor.get[UUID]("id").toOption.get
+      _ = assertEquals(made._2.hcursor.get[List[String]]("questions"), Right(List("交通費の精算方法は？", "電車代")))
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/databases/$s/entries",
+        Some(ke),
+        Some(Json.obj("questions" -> List("下書き").asJson, "answer" -> "x".asJson, "status" -> "draft".asJson))
+      )
+      // 質問がない・分類がほかのもの
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/databases/$s/entries",
+        Some(ke),
+        Some(Json.obj("questions" -> List(" ").asJson, "answer" -> "x".asJson))
+      )
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2102")))
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/databases/$s/entries",
+        Some(ke),
+        Some(Json.obj(
+          "questions" -> List("q").asJson,
+          "answer" -> "x".asJson,
+          "categoryId" -> UUID.randomUUID().asJson
+        ))
+      )
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2106")))
+      g <-
+        call(e, Method.GET, s"/api/databases/$s/search?q=%E3%82%B3%E3%82%A6%E3%83%84%E3%82%A6%E3%83%92", None) // コウツウヒ
+      _ = assertEquals(g._1, Status.Ok)
+      gr = g._2.as[SearchResultDto].toOption.get
+      _ = assertEquals(gr.total, 0) // 漢字とカタカナはそろえない
+      g2 <- call(
+        e,
+        Method.GET,
+        s"/api/databases/$s/search?q=%E7%B2%BE%E7%AE%97%E6%96%B9%E6%B3%95",
+        None
+      ).map(_._2.as[SearchResultDto].toOption.get) // 精算方法
+      _ = assertEquals(g2.exact.map(_.id), List(id))
+      _ = assertEquals(g2.exact.head.internalNote, None)
+      all <- call(e, Method.GET, s"/api/databases/$s/search", None).map(_._2.as[SearchResultDto].toOption.get)
+      _ = assertEquals(all.total, 1) // 下書きはゲストに出さない
+      byEditor <- call(
+        e,
+        Method.GET,
+        s"/api/databases/$s/search?category=$cat",
+        Some(ke)
+      ).map(_._2.as[SearchResultDto].toOption.get)
+      _ = assertEquals(byEditor.exact.map(x => (x.id, x.internalNote)), List((id, Some("経理の担当は田中"))))
+      _ <- call(
+        e,
+        Method.PUT,
+        s"/api/databases/$s/entries/$id",
+        Some(ke),
+        Some(Json.obj("questions" -> List("交通費は？").asJson, "answer" -> "翌月5日まで".asJson))
+      )
+        .map(r => assertEquals(r._1, Status.Ok))
+      revs <- call(
+        e,
+        Method.GET,
+        s"/api/databases/$s/entries/$id/revisions",
+        Some(ke)
+      ).map(_._2.asArray.get.map(_.hcursor.get[String]("action").toOption.get))
+      _ = assertEquals(revs.toList, List("update", "create"))
+      // ゲストの書き出しは、公開したものだけでメモの列もない
+      csv <- e.app.run(Request[IO](
+        Method.GET,
+        Uri.unsafeFromString(s"/api/databases/$s/export.csv")
+      )).flatMap(_.bodyText.compile.string)
+      _ = assert(csv.contains("翌月5日まで") && !csv.contains("下書き") && !csv.contains("メモ"), csv)
+      xlsx <- e.app.run(Request[IO](
+        Method.GET,
+        Uri.unsafeFromString(s"/api/databases/$s/export.xlsx")
+      ).putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, ke))))
+      bytes <- xlsx.body.compile.to(Array)
+      _ = assertEquals(Xlsx.read(bytes, 100).get.head.take(3), List("番号", "分類", "質問1"))
+      // 取り込み: まず確かめるだけ、誤りがあれば何も変えない
+      file = "番号,質問1,回答,タグ1\r\n1,交通費は？,取り込みで変えた,経費\r\n,新しい質問,新しい回答,\r\n"
+      dry <- send(e, upload(s"/api/databases/$s/import?dryRun=true", file), Some(ke))
+      _ = assertEquals(dry._2.as[ImportResultDto].map(r => (r.created, r.updated, r.dryRun)), Right((1, 1, true)))
+      bad <- send(e, upload(s"/api/databases/$s/import", "質問,回答\r\nq,\r\n"), Some(ke))
+      _ = assertEquals(bad._2.as[ImportResultDto].map(r => (r.errors.map(_.row), r.dryRun)), Right((List(2), true)))
+      done <- send(e, upload(s"/api/databases/$s/import", file), Some(ke))
+      _ = assertEquals(done._2.as[ImportResultDto].map(r => (r.created, r.updated, r.dryRun)), Right((1, 1, false)))
+      one <- call(e, Method.GET, s"/api/databases/$s/entries/$id", None).map(_._2.as[EntryDto].toOption.get)
+      _ = assertEquals((one.answer, one.tags.map(_.name)), ("取り込みで変えた", List("経費")))
+      _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
+    } yield ()
+  }
+
+  withDb("ドメイン: Host で結び付いたデータベースを返す。重なるドメインは断る") { xa =>
+    val e = env(xa)
+    val (s1, s2) = (slug(), slug())
+    val host = s"$s1.example.com"
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a)
+      _ <- List(s1, s2).traverse_(s =>
+        call(
+          e,
+          Method.POST,
+          "/api/databases",
+          Some(ka),
+          Some(Json.obj("name" -> s"名前$s".asJson, "slug" -> s.asJson, "visibility" -> "public".asJson))
+        )
+      )
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$s1/settings",
+        Some(ka),
+        Some(Json.obj("domains" -> List(s"${host.toUpperCase}:443").asJson))
+      )
+        .map(r => assertEquals(r._2.hcursor.get[List[String]]("domains"), Right(List(host))))
+      _ <-
+        call(e, Method.PATCH, s"/api/databases/$s2/settings", Some(ka), Some(Json.obj("domains" -> List(host).asJson)))
+          .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2008")))
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/databases/$s2/settings",
+        Some(ka),
+        Some(Json.obj("domains" -> List("not a host").asJson))
+      )
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-2007")))
+      site <-
+        send(e, Request[IO](Method.GET, uri"/api/site").putHeaders(org.http4s.headers.Host(host, Some(443))), None)
+      _ = assertEquals(site._2.as[SiteDto], Right(SiteDto(Some(s1), Some(s"名前$s1"))))
+      none <-
+        send(e, Request[IO](Method.GET, uri"/api/site").putHeaders(org.http4s.headers.Host("other.example.com")), None)
+      _ = assertEquals(none._2.as[SiteDto], Right(SiteDto(None, None)))
+      _ <- List(s1, s2).traverse_(s => call(e, Method.DELETE, s"/api/databases/$s", Some(ka)))
+    } yield ()
+  }
+
+  withDb("MCP: データベースの一覧・QA の検索と作成。参照専用のキーでは作れない") { xa =>
+    val e = env(xa)
+    val s = slug()
+    def tool(k: String, name: String, args: Json): IO[(Boolean, String)] =
+      call(
+        e,
+        Method.POST,
+        "/mcp",
+        Some(k),
+        Some(Json.obj(
+          "jsonrpc" -> "2.0".asJson,
+          "id" -> 1.asJson,
+          "method" -> "tools/call".asJson,
+          "params" -> Json.obj("name" -> name.asJson, "arguments" -> args)
+        ))
+      ).map { r =>
+        val c = r._2.hcursor.downField("result")
+        (
+          c.get[Boolean]("isError").getOrElse(true),
+          c.downField("content").downArray.get[String]("text").getOrElse(r._2.noSpaces)
+        )
+      }
+    for {
+      a <- admin(e, "管理者"); ka <- key(e, a); kr <- key(e, a, List("read"))
+      _ <- call(
+        e,
+        Method.POST,
+        "/api/databases",
+        Some(ka),
+        Some(Json.obj("name" -> "MCP の FAQ".asJson, "slug" -> s.asJson))
+      )
+      _ <- call(e, Method.POST, s"/api/databases/$s/tags", Some(ka), Some(Json.obj("name" -> "人事".asJson)))
+      l <- tool(ka, "list_databases", Json.obj())
+      _ = assert(!l._1 && l._2.contains(s"slug=$s"), l._2)
+      c <- tool(
+        ka,
+        "create_qa",
+        Json.obj(
+          "database" -> s.asJson,
+          "questions" -> List("有給の申請は？").asJson,
+          "answer" -> "前日までに".asJson,
+          "tags" -> List("人事", "ない").asJson
+        )
+      )
+      _ = assert(!c._1 && c._2.contains("Q: 有給の申請は？") && c._2.contains("タグ: 人事"), c._2)
+      f <- tool(kr, "search_qa", Json.obj("database" -> s.asJson, "query" -> "ユウキュウ 申請".asJson))
+      _ = assert(!f._1 && f._2.contains("（見つかりませんでした）"), f._2)
+      f2 <-
+        tool(kr, "search_qa", Json.obj("database" -> s.asJson, "query" -> "有給申請".asJson, "tags" -> List("人事").asJson))
+      _ = assert(!f2._1 && f2._2.contains("【近い】") && f2._2.contains("A: 前日までに"), f2._2)
+      ro <-
+        tool(kr, "create_qa", Json.obj("database" -> s.asJson, "questions" -> List("q").asJson, "answer" -> "a".asJson))
+      _ = assert(ro._1, ro._2)
+      _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
+    } yield ()
+  }
+}
