@@ -11,7 +11,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import skokako.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import skokako.core.ErrorCode
-import sbirds.http.{Errors, Health, Spa}
+import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import skokako.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 
@@ -59,6 +59,10 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(startupNotes(cfg))
         // 掃除（リースを取った1ノードだけ）
         _ <- purgeLoop(users, qa, activity, lock).background
+        directory = new IdpDirectory(http, cfg.oidc)
+        // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         rest =
           // ロードバランサー用のヘルスチェック。DB（プライマリ）に書けない状態なら 503
           // （例外の文〈接続先のホストなど〉は外に出さず、ログにだけ残す）
@@ -67,8 +71,9 @@ object Main extends IOApp.Simple {
             s"ok ${cfg.nodeId}",
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
+            UserEventRoutes.optional(oidc, idpEvents) <+>
             new AuthRoutes(oidc, cfg.oidc.map(o => (o.issuer, o.clientId)), users, activity, sess, cfg.api).routes <+>
-            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess, svc.canPickPrincipals).routes <+>
+            new UserRoutes(users, activity, directory, sess, svc.canPickPrincipals).routes <+>
             new QaRoutes(svc, users, sess, cfg.api, guests).routes <+>
             sheets.routes <+>
             new OAuthRoutes(

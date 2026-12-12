@@ -55,7 +55,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
           <thead><tr><th>名前</th><th>メール</th><th>グループ</th><th>最終ログイン</th><th>管理者</th><th>無効</th></tr></thead>
           <tbody>
             <tr v-for="u in s.users" :key="u.id">
-              <td><Avatar :user="Some(Person(u.id.toString, u.name, u.avatarUrl))" :size="22" /> {{ u.name }}</td>
+              <td><Avatar :user="Some(Person(u.id.toString, u.name, u.avatarUrl))" :size="22" /> {{ u.name }}<span v-if="u.idpRevoked" class="small muted" title="IdP（sruru）で使えなくなったため止めています。IdP で戻すと自動で戻ります">（IdP で停止中）</span></td>
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>

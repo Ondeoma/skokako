@@ -22,6 +22,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   /**
    * ログイン時に作成・更新する。アイコン（avatar）は IdP（sruru）で登録したもの（picture）をそのまま写す。IdP で外されていたら（None）こちらも外す。
    * timezone は新しく作るときだけ使う。
+   * ログインできた（IdP が使ってよいと判断した）ので、IdP で止めた印は外す（管理者が付けた disabled は変えない）。
    */
   def upsert(sub: String,
              name: String,
@@ -31,7 +32,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"""insert into app_user (id, sub, name, email, avatar_url, timezone, last_login_at)
           values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $timezone, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email, avatar_url = excluded.avatar_url,
-            last_login_at = now()
+            last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
           returning id, sub, name, email, avatar_url, is_admin, disabled, timezone""".query[User].unique
   )
 
@@ -77,13 +78,13 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       q.map(_.trim).filter(_.nonEmpty).map(s =>
         fr"(u.name ilike ${Sql.containing(s)} or u.email ilike ${Sql.containing(s)})"
       ),
-      Option.when(!includeDisabled)(fr"not u.disabled")
+      Option.when(!includeDisabled)(fr"not u.disabled and u.idp_revoked_at is null")
     ).flatten
-    (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at,
+    (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at, u.idp_revoked_at is not null,
                  coalesce((select array_agg(g.name order by g.name) from user_group g join group_member m on m.group_id = g.id where m.user_id = u.id), '{}')
           from app_user u""" ++ Sql.whereAnd(where) ++ fr"order by u.name limit $limit")
-      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], List[String])]
-      .map((id, n, e, a, ad, d, l, g) => UserDto(id, n, e, a, ad, d, l, g)).to[List]
+      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], Boolean, List[String])]
+      .map((id, n, e, a, ad, d, l, r, g) => UserDto(id, n, e, a, ad, d, l, g, r)).to[List]
   }
 
   def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {
@@ -96,6 +97,20 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
         else 0.pure[ConnectionIO]
       } yield n > 0
   }
+
+  // ---------------------------------------------------------------- IdP で使えなくなった人（IdpUserEvents）
+
+  /** IdP で止める・戻す SQL（sbirds-lib の IdpRevokeSql）. */
+  private val idp = IdpRevokeSql()
+
+  /** IdP で止める. 印を付け（最初の時刻を残す）、画面のセッションを消す. その人がいなければ何もしない. */
+  def idpRevoke(sub: String, reason: String): IO[Unit] = tx(idp.revoke(sub, reason)).void
+
+  /** IdP で戻す. IdP で止めた印だけを外す（管理者が付けた disabled は変えない）. */
+  def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP との照らし合わせの対象（利用者の sub. 止めた人も含む. 開発用のログインの人は除く）. */
+  def oidcSubs: IO[List[String]] = tx(idp.subs())
 
   // ---------------------------------------------------------------- セッション
 
@@ -114,14 +129,16 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def findSession(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group])]] = tx(
     (fr"select" ++ userWithGroups ++ fr"""from session s join app_user u on u.id = s.user_id
-      where s.token_hash = $hash and s.expires_at > $now and not u.disabled""")
+      where s.token_hash = $hash and s.expires_at > $now and not u.disabled and u.idp_revoked_at is null""")
       .query[(User, List[UUID], List[String])].option.map(_.map(withGroups))
   )
 
-  /** セッションがまだ有効か（ユーザーが無効にされていないか）だけを確かめる（開いたままの SSE の確認用。グループは読まない）。 */
+  /** セッションがまだ有効か（ユーザーが無効にされて〈IdP で止められて〉いないか）だけを確かめる（開いたままの SSE の確認用。グループは読まない）。 */
   def sessionAlive(hash: Array[Byte], now: Instant): IO[Boolean] = tx(
     sql"""select exists(select 1 from session s join app_user u on u.id = s.user_id
-          where s.token_hash = $hash and s.expires_at > $now and not u.disabled)""".query[Boolean].unique
+          where s.token_hash = $hash and s.expires_at > $now and not u.disabled and u.idp_revoked_at is null)""".query[
+      Boolean
+    ].unique
   )
 
   /** セッションの id_token（OIDC でログインしたとき）. */
@@ -176,7 +193,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     tx(
       (fr"select k.id, k.scopes, k.oauth_client," ++ userWithGroups ++
         fr"""from api_key k join app_user u on u.id = k.user_id
-      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled""")
+      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled
+      and u.idp_revoked_at is null""")
         .query[(UUID, List[String], Option[String], User, List[UUID], List[String])].option.flatMap {
           case None => none.pure[ConnectionIO]
           case Some((kid, scopes, client, u, gids, gnames)) =>
@@ -186,10 +204,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
         }
     )
 
-  /** キーがまだ有効か（失効・期限切れ・ユーザーの無効化）だけを確かめる（開いたままの SSE の確認用）。 */
+  /** キーがまだ有効か（失効・期限切れ・ユーザーの無効化・IdP での停止）だけを確かめる（開いたままの SSE の確認用）。 */
   def keyAlive(hash: Array[Byte], now: Instant): IO[Boolean] = tx(
     sql"""select exists(select 1 from api_key k join app_user u on u.id = k.user_id
-          where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled)"""
+          where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled
+      and u.idp_revoked_at is null)"""
       .query[Boolean].unique
   )
 }

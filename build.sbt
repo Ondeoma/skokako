@@ -19,7 +19,7 @@ val otelInstV = "2.33.1-alpha"
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.23"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.24"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -29,6 +29,7 @@ lazy val libMcp = ProjectRef(sbirdsLib, "mcp")
 lazy val libWeb = ProjectRef(sbirdsLib, "web")
 lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
+lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -108,7 +109,9 @@ lazy val api = (project in file("modules/api"))
     libObserve,
     libHttp,
     libMcp,
-    libOauth
+    libOauth,
+    // テスト用の偽の IdP（FakeIdp）
+    libDevidp % Test
   )
   .settings(commonTest)
   .settings(
