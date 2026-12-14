@@ -4,8 +4,8 @@ import cats.effect.*
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import org.http4s.*
-import org.http4s.headers.{`Content-Disposition`, `Content-Type`}
-import org.typelevel.ci.CIString
+import org.http4s.headers.`Content-Type`
+import sbirds.shared.Csv
 import skokako.core.*
 import skokako.shared.*
 
@@ -50,7 +50,7 @@ final class SheetRoutes(svc: QaService,
           // 本文はバイト列のまま（JSON の符号化を通さない）
           Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(bytes)).putHeaders(
             ct,
-            `Content-Disposition`("attachment", Map(CIString("filename") -> name))
+            "Content-Disposition" -> sbirds.http.HttpParts.contentDisposition(name)
           )
         }
       }
@@ -79,7 +79,7 @@ final class SheetRoutes(svc: QaService,
     else
       scala.util.Try(new String(bytes, StandardCharsets.UTF_8)).toOption.filterNot(_.contains('\u0000'))
         .toRight(ErrorCode.ImportFileInvalid).flatMap { t =>
-          val rows = Csv.parse(t)
+          val rows = Csv.parse(t).map(_.map(Csv.unprotect)) // 書き出したときに付けた数式の対策の ' は外す
           if rows.exists(_.size > Sheet.MaxColumns) then Left(ErrorCode.ImportTooManyColumns) else Right(rows)
         }
 }

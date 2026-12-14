@@ -42,7 +42,7 @@ object Config {
         "OAUTH_CLIENTS の各要素には id・secret（16文字以上）・redirectUri（https://。開発中は http://localhost:…/ も可）を指定してください"
       ))
       rate <- RateLimitConfig.fromEnv()
-      tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
+      tz <- opt("TIMEZONE").getOrElse(sbirds.http.TimeZones.Default) match {
         case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
         case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
       }

@@ -1,8 +1,6 @@
 package skokako.api
 
-import cats.effect.*
 import sbirds.http.RateLimitConfig
-import sbirds.shared.AppError
 
 import scala.concurrent.duration.*
 
@@ -12,7 +10,7 @@ final case class ApiConfig(adminGroups: Set[String],
                            sessionTtl: FiniteDuration = 14.days,
                            cookieName: String = "skokako_session",
                            devLogin: Boolean = false,
-                           timezone: String = "Asia/Tokyo",
+                           timezone: String = sbirds.http.TimeZones.Default,
                            version: String = "0.1.0",
                            oauthClients: List[OAuthClient] = Nil,
                            rateLimit: RateLimitConfig = RateLimitConfig(),
@@ -32,4 +30,5 @@ final case class ApiConfig(adminGroups: Set[String],
 type OAuthClient = sbirds.oauth.OAuthClient
 val OAuthClient = sbirds.oauth.OAuthClient
 
-type Res[A] = IO[Either[AppError, A]]
+/** 処理の結果（失敗は AppError. sbirds.http.Res）. */
+export sbirds.http.Res

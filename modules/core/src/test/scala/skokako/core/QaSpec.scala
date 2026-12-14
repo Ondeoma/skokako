@@ -1,6 +1,7 @@
 package skokako.core
 
 import munit.FunSuite
+import sbirds.shared.Csv
 import skokako.shared.*
 
 import java.util.UUID
@@ -96,14 +97,15 @@ class QaSpec extends FunSuite {
     assert(!Sheet.render(List(e), internal = false).flatten.contains("内部のメモ"))
   }
 
-  test("CSV: 引用符・カンマ・改行・BOM、数式になる値の先頭") {
+  test("CSV: 引用符・カンマ・改行・BOM、数式になる値の先頭（取り込むときは外す）") {
     val rows = List(List("a,b", "c\"d", "改\n行"), List("=1+1", "x", ""), List("-2+3", "- 箇条書き", "\tx"))
     val text = Csv.render(rows)
     assert(text.startsWith("﻿"))
     assertEquals(
       Csv.parse(text),
-      List(List("a,b", "c\"d", "改\n行"), List("'=1+1", "x", ""), List("'-2+3", "- 箇条書き", "'\tx"))
+      List(List("a,b", "c\"d", "改\n行"), List("'=1+1", "x", ""), List("'-2+3", "'- 箇条書き", "'\tx"))
     )
+    assertEquals(Csv.parse(text).map(_.map(Csv.unprotect)), rows)
   }
 
   test("取り込みの組み立て: 列が無い項目は今の値を残し、同じ中身は飛ばす") {
