@@ -1,5 +1,6 @@
-// Service Worker（PWA）: 画面のファイルのキャッシュ（オフラインでも開ける）.
-// API（/api など）はキャッシュしない. 画面を更新したら CACHE の版を上げなくてよい（/assets はファイル名に版が入る. index.html は毎回取りに行く）.
+// Service Worker（PWA）: 画面のファイルのキャッシュ（オフラインでも開ける）と、プッシュ通知の表示.
+// API（/api など）はキャッシュしない. 画面を更新したら CACHE の版を上げなくてよい（/assets はファイル名に版が入る. index.html は毎回取りに行き、
+// そのときに前の版の /assets を消す）.
 const CACHE = 'app-v1'
 const SHELL = ['/', '/favicon.svg', '/icon-192.png']
 const SKIP = ['/api/', '/auth/', '/mcp', '/oauth/', '/healthz', '/.well-known/']
@@ -22,7 +23,11 @@ self.addEventListener('fetch', (e) => {
   // 画面の移動: まずネットワーク. つながらなければ覚えている画面（SPA なのでどのパスでも index.html）
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then((r) => {
-      if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)) }
+      if (r.ok) {
+        const copy = r.clone()
+        const html = r.clone().text()
+        e.waitUntil(caches.open(CACHE).then((c) => c.put('/', copy)).then(() => html).then(prune).catch(() => {}))
+      }
       return r
     }).catch(() => caches.match('/').then((r) => r || Response.error())))
     return
@@ -42,5 +47,39 @@ self.addEventListener('fetch', (e) => {
       return r
     }).catch(() => hit)
     return hit || net
+  }))
+})
+
+// 前の版の /assets を消す: 新しい画面（index.html）が読むファイルだけを残す（ファイル名に版が入るので、放っておくと版ごとに溜まる）.
+// index.html が /assets を読んでいないとき（開発用のサーバー）は何もしない.
+function prune(html) {
+  const keep = new Set(html.match(/\/assets\/[^"'\s<>)]+/g) || [])
+  if (keep.size === 0) return Promise.resolve()
+  return caches.open(CACHE).then((c) => c.keys().then((ks) => Promise.all(ks.filter((k) => {
+    const p = new URL(k.url).pathname
+    return p.startsWith('/assets/') && !keep.has(p)
+  }).map((k) => c.delete(k)))))
+}
+
+// プッシュ通知（サーバーが暗号化して送ったもの）: { title, body, url, tag }
+self.addEventListener('push', (e) => {
+  let d = {}
+  try { d = e.data ? e.data.json() : {} } catch (err) { d = { title: e.data ? e.data.text() : '' } }
+  const title = d.title || self.registration.scope
+  e.waitUntil(self.registration.showNotification(title, {
+    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', badge: '/icon-192.png',
+    data: { url: d.url || '/' }
+  }))
+})
+
+// 通知を押したら、開いている画面をそのページにする（なければ新しく開く）
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close()
+  const url = new URL((e.notification.data && e.notification.data.url) || '/', self.location.origin)
+  if (url.origin !== self.location.origin) return
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    const c = cs.find((x) => new URL(x.url).origin === url.origin)
+    if (c) return c.focus().then((w) => (w && 'navigate' in w ? w.navigate(url.href) : null)).catch(() => self.clients.openWindow(url.href))
+    return self.clients.openWindow(url.href)
   }))
 })
