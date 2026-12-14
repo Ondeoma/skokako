@@ -94,7 +94,7 @@ create table qa_domain (
 );
 create index qa_domain_db_idx on qa_domain (database_id);
 
--- 分類（qa-manager の「システム」. 対象の製品・サービスなど）
+-- 分類（「システム」. 対象の製品・サービスなど）
 create table qa_category (
   id          uuid primary key,
   database_id uuid not null references qa_database(id) on delete cascade,

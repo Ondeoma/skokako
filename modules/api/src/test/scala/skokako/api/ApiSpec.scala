@@ -502,4 +502,41 @@ class ApiSpec extends DbSuite {
       _ <- call(e, Method.DELETE, s"/api/databases/$s", Some(ka))
     } yield ()
   }
+
+  withDb("セッション: 持った項目（前の版の ID トークンも）からアプリの一覧を読み、ログアウトで消す") { xa =>
+    val e = env(xa)
+    val sess = new SessionAuth(e.users, cfg)
+    val b64 = java.util.Base64.getUrlEncoder.withoutPadding()
+    val claims = Json.obj(
+      "iss" -> "https://idp.test".asJson,
+      "aud" -> "skokako".asJson,
+      "sub" -> "u-1".asJson,
+      "email" -> "a@example.com".asJson,
+      "sbirds_apps" -> Json.obj("stui" -> "チャット".asJson)
+    )
+    val jwt = b64.encodeToString("{}".getBytes) + "." + b64.encodeToString(claims.noSpaces.getBytes("UTF-8")) + ".c2ln"
+    def req(token: String) = Request[IO](Method.GET, uri"/api/me").addCookie(cfg.cookieName, token)
+    for {
+      u <- newUser(e.users, "セッションの人")
+      (now, old) = (Crypto.randomToken(), Crypto.randomToken())
+      stored = sbirds.auth.LoginResult(sbirds.auth.Identity("u-1", None, "u", Nil), jwt).sessionClaims
+      _ <- e.users.createSession(Crypto.sha256(now), u.id, java.time.Instant.now().plusSeconds(60), Some(stored))
+      _ <- e.users.createSession(Crypto.sha256(old), u.id, java.time.Instant.now().plusSeconds(60), Some(jwt))
+      kept <- e.users.sessionClaims(Crypto.sha256(now))
+      n1 <- sess.appNames(req(now))
+      n2 <- sess.appNames(req(old))
+      _ <- sess.revoke(req(now))
+      gone <- e.users.sessionAlive(Crypto.sha256(now), java.time.Instant.now())
+    } yield {
+      // 要る項目だけ（メールアドレス・署名は持たない）
+      assertEquals(
+        kept.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet),
+        Some(Set("iss", "aud", "sub", "sbirds_apps"))
+      )
+      assertEquals(n1.get("stui"), Some("チャット"))
+      assertEquals(n1.get(sbirds.auth.AppNames.SsoSubject), Some("u-1"))
+      assertEquals(n2.get("stui"), Some("チャット"))
+      assert(!gone)
+    }
+  }
 }
