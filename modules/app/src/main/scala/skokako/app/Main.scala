@@ -53,7 +53,9 @@ object Main extends IOApp.Simple {
         activity = new ActivityStore(xa)
         lock = new JobLock(xa, cfg.nodeId)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースの URL は sruru のアプリの「MCP のリソースの URL」と同じ値
+        mcpResource = cfg.api.publicUrl.stripSuffix("/") + "/mcp"
+        sess = new SessionAuth(users, cfg.api, oidc.map(new sbirds.auth.McpAccessTokens(_, mcpResource)))
         svc = new QaService(qa, activity, cfg.api)
         guests = new GuestLimit(cfg.api)
         sheets <- Resource.eval(SheetRoutes(svc, sess, guests))
@@ -84,7 +86,10 @@ object Main extends IOApp.Simple {
               cfg.api
             ).routes <+>
             RumRoutes.routes
-        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
+        mcpOAuth = cfg.oidc.map(o =>
+          sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skokako:read", "skokako:write"))
+        )
+        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl, mcpOAuth).routes
         all <-
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(app)(app <+>
             _))

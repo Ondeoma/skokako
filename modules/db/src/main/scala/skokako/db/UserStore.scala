@@ -136,6 +136,13 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
     ).map(_.map(withGroups))
   )
 
+  /** IdP の sub の、使える利用者と所属（無効・IdP で止めた人は除く）。MCP の OAuth のトークンの持ち主を引く。 */
+  def usableBySub(sub: String): IO[Option[(User, List[Group])]] = tx(
+    (fr"select" ++ userWithGroups ++
+      fr"from app_user u where u.sub = $sub and not u.disabled and u.idp_revoked_at is null")
+      .query[(User, List[UUID], List[String])].option.map(_.map(withGroups))
+  )
+
   /** セッションがまだ有効か（ユーザーが無効にされて〈IdP で止められて〉いないか）だけを確かめる（開いたままの SSE の確認用。グループは読まない）。 */
   def sessionAlive(hash: Array[Byte], now: Instant): IO[Boolean] = tx(
     sql"""select exists(select 1 from session s join app_user u on u.id = s.user_id

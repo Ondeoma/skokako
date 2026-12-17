@@ -18,9 +18,14 @@ import scala.concurrent.duration.*
 
 /**
  * MCP（Model Context Protocol）のサーバー。POST /mcp に JSON-RPC を送る（Streamable HTTP。応答は JSON、SSE は使わない）。
- * 認証は APIキー（Bearer）だけ。各ツールは REST API をそのキーで内部から呼ぶので、権限・スコープ・監査は REST API と同じになる。
+ * 認証は APIキー（Bearer）か、sruru が MCP 用に出したアクセストークン（OAuth）。各ツールは REST API をそのキーで内部から呼ぶので、権限・スコープ・監査は REST API と同じになる。
  */
-final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: String) extends Http4sDsl[IO] {
+/** oauth: Claude Code などに OAuth（sruru）で使わせるとき、リソースのメタデータと 401 の場所の知らせを出す. */
+final class McpRoutes(api: HttpRoutes[IO],
+                      sessions: SessionAuth,
+                      publicUrl: String,
+                      oauth: Option[McpServer.OAuthResource] = None)
+  extends Http4sDsl[IO] {
 
   // POST /mcp（JSON-RPC）と GET・DELETE /mcp（405）は sbirds.mcp.McpServer
   lazy val routes: HttpRoutes[IO] = McpServer.routes(host) <+> HttpRoutes.of[IO] {
@@ -287,7 +292,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       readOnlyDenied = "参照専用の APIキーでは変更できません",
       hideDenied = false,
       // 例外の文（DB の内容など）は返さず、ログにだけ残す
-      failure = _ => "内部エラーが起きました"
+      failure = _ => "内部エラーが起きました",
+      oauth = oauth
     )
     val tools = McpRoutes.this.tools
     def session(req: Request[IO], auth: Authorization) =
