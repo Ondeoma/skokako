@@ -200,7 +200,36 @@ final case class EntryDto(id: UUID,
                           tags: List[TagDto],
                           status: String,
                           updatedAt: Timestamp,
-                          updatedBy: Option[UserBrief]) derives Encoder.AsObject, Decoder
+                          updatedBy: Option[UserBrief],
+                          // 前の版の変更の履歴（snapshot）には無いので Option
+                          createdAt: Option[Timestamp] = None) derives Encoder.AsObject, Decoder
+
+/** QA の一覧の並べ方（検索の sort）. 空（Relevance）は一致の強い順で、語が無ければ更新の新しい順. */
+object EntrySort {
+  val Relevance = ""
+  val UpdatedDesc = "updated_desc"
+  val UpdatedAsc = "updated_asc"
+  val CreatedDesc = "created_desc"
+  val CreatedAsc = "created_asc"
+  val NoAsc = "no_asc"
+  val NoDesc = "no_desc"
+
+  /** 値と画面に出す名前（並べる順）. */
+  val all: List[(String, String)] = List(
+    Relevance -> "一致の強い順",
+    UpdatedDesc -> "更新が新しい順",
+    UpdatedAsc -> "更新が古い順",
+    CreatedDesc -> "作成が新しい順",
+    CreatedAsc -> "作成が古い順",
+    NoAsc -> "番号の小さい順",
+    NoDesc -> "番号の大きい順"
+  )
+
+  def valid(s: String): Boolean = all.exists(_._1 == s)
+
+  /** 作成日時で並べるか（一覧に作成日を出すため）. */
+  def byCreated(s: String): Boolean = s == CreatedDesc || s == CreatedAsc
+}
 
 final case class SaveEntryReq(categoryId: Option[UUID],
                               questions: List[String],

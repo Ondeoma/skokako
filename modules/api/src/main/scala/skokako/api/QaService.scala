@@ -281,7 +281,8 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
              categories: List[UUID],
              tags: List[UUID],
              status: Option[String],
-             limit: Int): Res[SearchResultDto] =
+             limit: Int,
+             sort: String = EntrySort.Relevance): Res[SearchResultDto] =
     open(slug, who).flatMap(_.traverse { o =>
       index.items(o.db.id, o.db.updatedAt, o.canEdit).map { all =>
         val filtered = all.filter { x =>
@@ -290,9 +291,26 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
           tags.forall(t => e.tags.exists(_.id == t)) &&
           status.forall(_ == e.status)
         }
-        rank(filtered, q, limit, shown(o.canEdit))
+        val r = rank(filtered, q, if sort == EntrySort.Relevance then limit else Int.MaxValue, shown(o.canEdit))
+        if sort == EntrySort.Relevance then r else sorted(r, sort, limit)
       }
     })
+
+  /** 一致の強さで分けず、1 つの並び（exact）にまとめて sort で並べる（同じなら番号の小さい順）. */
+  private def sorted(r: SearchResultDto, sort: String, limit: Int): SearchResultDto = {
+    val all = r.exact ++ r.fuzzy ++ r.loose
+    def created(e: EntryDto) = e.createdAt.getOrElse(e.updatedAt)
+    val byNo = all.sortBy(_.no)
+    val list = sort match {
+      case EntrySort.UpdatedDesc => byNo.sortWith((a, b) => a.updatedAt.isAfter(b.updatedAt))
+      case EntrySort.UpdatedAsc => byNo.sortWith((a, b) => a.updatedAt.isBefore(b.updatedAt))
+      case EntrySort.CreatedDesc => byNo.sortWith((a, b) => created(a).isAfter(created(b)))
+      case EntrySort.CreatedAsc => byNo.sortWith((a, b) => created(a).isBefore(created(b)))
+      case EntrySort.NoDesc => byNo.reverse
+      case _ => byNo
+    }
+    SearchResultDto(list.take(limit), Nil, Nil, r.total)
+  }
 
   private def rank(items: Vector[Indexed], q: String, limit: Int, show: EntryDto => EntryDto): SearchResultDto = {
     val terms = Search.terms(q.take(500))

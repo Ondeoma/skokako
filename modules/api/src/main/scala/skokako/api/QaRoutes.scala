@@ -136,7 +136,8 @@ final class QaRoutes(svc: QaService,
         uuids(req, "category"),
         uuids(req, "tag"),
         param(req, "status").filter(EntryStatus.all.contains),
-        math.min(intParam(req, "limit", 200, 1000), max)
+        math.min(intParam(req, "limit", 200, 1000), max),
+        param(req, "sort").filter(EntrySort.valid).getOrElse(EntrySort.Relevance)
       ))
     }
 

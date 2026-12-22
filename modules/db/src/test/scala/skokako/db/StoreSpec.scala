@@ -113,6 +113,10 @@ class StoreSpec extends DbSuite {
       _ = assertEquals(refs, Left("category"))
       u <- qa.updateEntry(d.id, e1.id, data(List("交通費は？"), "翌月5日までに申請します"), Some(a.id))
       _ = assertEquals(u.map(x => (x.answer, x.category, x.tags)), Some(("翌月5日までに申請します", None, Nil)))
+      _ = assert(u.flatMap(_.createdAt).isDefined)
+      // 中身を変えずに保存しても、最終更新日は変わらず、履歴も増えない
+      same <- qa.updateEntry(d.id, e1.id, data(List("交通費は？"), "翌月5日までに申請します"), Some(a.id))
+      _ = assertEquals(same.map(_.updatedAt), u.map(_.updatedAt))
       _ <- qa.deleteEntry(d.id, e2.id, Some(a.id)).map(assert(_))
       revs <- qa.revisions(d.id, e1.id, 10)
       _ = assertEquals(revs.map(_.action), List("update", "create"))
@@ -164,11 +168,13 @@ class StoreSpec extends DbSuite {
         (kept.answer, kept.note, kept.internalNote, kept.status),
         ("まだ（直した）", "補足", Some("内部のメモ"), EntryStatus.Draft)
       )
-      // 同じ中身をもう一度取り込んでも、書き換えず履歴も増やさない
+      // 同じ中身をもう一度取り込んでも、書き換えず履歴も増やさない（最終更新日も変えない）
       again <- qa.importRows(d.id, List(ImportRow(Some(e2.no), List("下書き"), "まだ（直した）")), Some(a.id))
       _ = assertEquals(again, (0, 0, 1))
       revs <- qa.revisions(d.id, e2.id, 10)
       _ = assertEquals(revs.map(_.action), List("import", "create"))
+      after <- qa.entry(d.id, e2.id)
+      _ = assertEquals(after.map(_.updatedAt), Some(kept.updatedAt))
       _ <- qa.deleteDatabase(d.id)
     } yield ()
   }

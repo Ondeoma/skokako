@@ -203,12 +203,13 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
       Instant,
       Option[UUID],
       Option[String],
-      Option[String]
+      Option[String],
+      Instant
     )
 
   private def entrySelect(where: Fragment): Fragment =
     fr"""select e.id, e.no, c.id, c.name, e.questions, e.answer, e.note, e.internal_note, e.status, e.updated_at,
-           u.id, u.name, u.avatar_url
+           u.id, u.name, u.avatar_url, e.created_at
          from qa_entry e left join qa_category c on c.id = e.category_id left join app_user u on u.id = e.updated_by
          where""" ++ where
 
@@ -233,7 +234,8 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
           tags.getOrElse(r._1, Nil),
           r._9,
           r._10,
-          (r._11, r._12).mapN((i, n) => UserBrief(i, n, r._13))
+          (r._11, r._12).mapN((i, n) => UserBrief(i, n, r._13)),
+          Some(r._14)
         )
       )
     )
@@ -304,7 +306,24 @@ final class QaStore(xa: Transactor[IO]) extends TxStore(xa) {
     } yield e
   }
 
+  /**
+   * 書き換える. 今の中身と同じなら何もしない（最終更新日・更新した人を変えず、履歴も足さない. 一括の取り込みや、
+   * 変えずに保存したとき）. 分類・タグは ID で比べる.
+   */
   private def updateC(dbId: UUID, id: UUID, d: EntryData, actor: Option[UUID], action: String)
+    : ConnectionIO[Option[EntryDto]] =
+    entryC(dbId, id).flatMap {
+      case Some(cur) if sameData(cur, d) => Option(cur).pure[ConnectionIO]
+      case Some(_) => writeC(dbId, id, d, actor, action)
+      case None => Option.empty[EntryDto].pure[ConnectionIO]
+    }
+
+  private def sameData(cur: EntryDto, d: EntryData): Boolean =
+    cur.category.map(_.id) == d.category && cur.questions == d.questions && cur.answer == d.answer &&
+      cur.note == d.note && cur.internalNote.contains(d.internalNote) && cur.status == d.status &&
+      cur.tags.map(_.id).toSet == d.tagIds.toSet
+
+  private def writeC(dbId: UUID, id: UUID, d: EntryData, actor: Option[UUID], action: String)
     : ConnectionIO[Option[EntryDto]] =
     sql"""update qa_entry set category_id = ${d.category}, questions = ${d.questions}, answer = ${d.answer},
             note = ${d.note}, internal_note = ${d.internalNote}, status = ${d.status}, updated_by = $actor, updated_at = now()
