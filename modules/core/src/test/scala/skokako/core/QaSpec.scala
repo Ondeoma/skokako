@@ -31,7 +31,7 @@ class QaSpec extends FunSuite {
     assertEquals(Search.level(Nil, texts), Some(MatchLevel.Exact))
   }
 
-  test("公開範囲: 公開はゲストも、社内はログインした人、限定は許した人・グループと管理者") {
+  test("公開範囲: 公開はゲストも、社内はログインした人、限定は許した人・グループだけ（システム管理者も同じ）") {
     val me = session(groups = List("sales"))
     val rules = List(AccessRule(PrincipalKind.Group, "sales", Role.Editor))
     assertEquals(Access.role(Visibility.Public, Nil, None), Some(Role.Viewer))
@@ -39,10 +39,8 @@ class QaSpec extends FunSuite {
     assertEquals(Access.role(Visibility.Login, Nil, Some(session())), Some(Role.Viewer))
     assertEquals(Access.role(Visibility.Restricted, Nil, Some(session())), None)
     assertEquals(Access.role(Visibility.Restricted, rules, Some(me)), Some(Role.Editor))
-    assertEquals(Access.role(Visibility.Restricted, Nil, Some(session(admin = true))), Some(Role.Manager))
-    // 管理者でも、admin スコープの無いキーでは、ふつうの利用者と同じ
+    assertEquals(Access.role(Visibility.Restricted, Nil, Some(session(admin = true))), None)
     val key = session(admin = true).copy(via = AuthVia.ApiKey(UUID.randomUUID(), Set(Scope.Read, Scope.Write)))
-    assertEquals(Access.role(Visibility.Restricted, Nil, Some(key)), None)
     assert(!key.canManageDatabases && session().canManageDatabases)
     // 本人とグループの両方にあれば、強いほう
     val both = rules :+ AccessRule(PrincipalKind.User, me.user.id.toString, Role.Manager)

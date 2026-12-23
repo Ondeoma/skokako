@@ -88,7 +88,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' skokako.app.Main
 | `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`。公開範囲のグループに使う）。sruru のアプリの設定で `user_update_uri` に `${PUBLIC_URL}/auth/user-events` を登録すると、sruru で使えなくなった人（無効化・グループから外れた・同意の取り消し・削除）を自動で止め、戻したら戻す（1 日 1 回の照らし合わせもある。APIキー・連携のトークンは消さずに断る） |
-| `ADMIN_GROUPS` | 管理者にする IdP のグループ（カンマ区切り）。管理者はデータベースを作れ、すべてのデータベースの管理者になる |
+| `ADMIN_GROUPS` | 管理者にする IdP のグループ（カンマ区切り）。管理者はデータベースを作れ、管理画面ですべてのデータベースの公開範囲を変えられる（見られるのは、公開範囲で許されたものだけ） |
 | `TIMEZONE` | 新しいユーザーの既定のタイムゾーン（既定 `Asia/Tokyo`） |
 | `OAUTH_CLIENTS` | skokako を使う兄弟のサービス（skakapo・skiwi など）。JSON の配列 `[{"id":"skakapo","secret":"…(16文字以上)","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと read だけ） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`・`OTEL_EXPORTER_OTLP_HEADERS` | skorimako へログ・トレース・メトリクスを送る |
@@ -132,6 +132,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' skokako.app.Main
 |---|---|
 | `GET /api/databases`・`POST /api/databases` | 見られるデータベースの一覧・作成（管理者。画面か admin スコープのキー） |
 | `GET /api/search?q=&limit=` | 見られるデータベースをまとめて探す（公開した QA だけ） |
+| `GET /api/admin/databases`・`GET`・`PUT /api/admin/databases/{slug}/access` | すべてのデータベースの名前と公開範囲（管理者。自分に見えないものも。QA は返さない） |
 | `GET`・`PATCH /api/databases/{slug}/settings` | 設定（公開範囲・相手・ドメイン。データベースの管理者。変更とデータベースの削除は画面か admin スコープのキー） |
 | `GET /api/databases/{slug}/search?q=&category=&tag=` | QA を探す（ゲストも、公開範囲に応じて） |
 | `POST /api/databases/{slug}/entries`・`GET`・`PUT`・`DELETE …/entries/{ID}` | QA の作成・読み出し・変更・削除 |

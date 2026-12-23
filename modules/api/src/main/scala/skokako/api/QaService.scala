@@ -116,16 +116,26 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
   }
 
   def settings(slug: String, who: AuthSession): Res[DatabaseSettingsDto] =
-    openAt(slug, who, Role.Manager).flatMap(_.traverse(o =>
-      (store.accessDtos(o.db.id), store.domains(o.db.id), store.publishedCount(o.db.id)).mapN((a, h, c) =>
-        DatabaseSettingsDto(dto(o.db, Some(o.role), c), a, h)
-      )
-    ))
+    openAt(slug, who, Role.Manager).flatMap(_.traverse(settingsOf))
+
+  private def settingsOf(o: Opened): IO[DatabaseSettingsDto] =
+    (store.accessDtos(o.db.id), store.domains(o.db.id), store.publishedCount(o.db.id)).mapN((a, h, c) =>
+      DatabaseSettingsDto(dto(o.db, Some(o.role), c), a, h)
+    )
 
   private val MaxAccess = 200
 
   def update(slug: String, r: UpdateDatabaseReq, who: AuthSession): Res[DatabaseSettingsDto] =
-    openAt(slug, who, Role.Manager).flatMap {
+    openAt(slug, who, Role.Manager).flatMap(change(_, r, who, "database.update")(s =>
+      // 自分を相手から外しても、変えた後の設定は返す（保存はできているため）
+      store.bySlug(s).flatMap(_.toRight(AppError(ErrorCode.DatabaseNotFound, None))
+        .traverse(d => settingsOf(Opened(d, Role.Manager))))
+    ))
+
+  /** 開いたデータベースの設定を変える（result は、変えた後の URL の名前から応答を作る）. */
+  private def change[A](opened: Either[AppError, Opened], r: UpdateDatabaseReq, who: AuthSession, action: String)(
+    result: String => Res[A]): Res[A] =
+    opened match {
       case Left(e) => IO.pure(Left(e))
       case Right(o) =>
         val name = r.name.map(n => clean(n).trim)
@@ -159,7 +169,7 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
               case Right(_) =>
                 audit(
                   who,
-                  "database.update",
+                  action,
                   o.db.id.toString,
                   Json.obj(
                     "visibility" -> r.visibility.asJson,
@@ -167,7 +177,7 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
                     "access" -> rules.map(_.size).asJson,
                     "domains" -> hosts.asJson
                   )
-                ) *> settings(newSlug.getOrElse(o.db.slug), who)
+                ) *> result(newSlug.getOrElse(o.db.slug))
             }
         }
     }
@@ -184,6 +194,44 @@ final class QaService(store: QaStore, activity: ActivityStore, cfg: ApiConfig) {
     openAt(slug, who, Role.Manager).flatMap(_.traverse(o =>
       store.deleteDatabase(o.db.id) *> audit(who, "database.delete", o.db.id.toString, Json.obj("slug" -> slug.asJson))
     ))
+
+  // ---------------------------------------------------------------- 管理画面（システム管理者）
+
+  /** システム管理者として開く（許されていないものも. 管理画面で公開範囲を変えるときだけに使う）. */
+  private def openAny(slug: String, who: AuthSession): Res[Opened] =
+    if !who.canAdmin then IO.pure(fail(ErrorCode.AdminOnly))
+    else store.bySlug(slug).map(_.fold(fail(ErrorCode.DatabaseNotFound))(d => Right(Opened(d, Role.Manager))))
+
+  /** すべてのデータベースの名前と公開範囲（中身は返さない）. */
+  def adminList(who: AuthSession): IO[List[AdminDatabaseDto]] =
+    (store.databases(), store.allAccess()).mapN((dbs, access) =>
+      dbs.map { d =>
+        val rules = access.getOrElse(d.id, Nil)
+        AdminDatabaseDto(
+          d.id,
+          d.slug,
+          d.name,
+          d.visibility,
+          rules.count(_.kind == PrincipalKind.User),
+          rules.count(_.kind == PrincipalKind.Group),
+          rules.exists(_.role == Role.Manager),
+          Access.role(d.visibility, rules, Some(who)).isDefined
+        )
+      }
+    )
+
+  def adminAccess(slug: String, who: AuthSession): Res[DatabaseAccessDto] =
+    openAny(slug, who).flatMap(_.traverse(o =>
+      store.accessDtos(o.db.id).map(DatabaseAccessDto(o.db.visibility, _))
+    ))
+
+  def adminUpdateAccess(slug: String, r: DatabaseAccessReq, who: AuthSession): Res[DatabaseAccessDto] =
+    openAny(slug, who).flatMap(change(
+      _,
+      UpdateDatabaseReq(visibility = Some(r.visibility), access = Some(r.access)),
+      who,
+      "admin.database.access"
+    )(adminAccess(_, who)))
 
   // ---------------------------------------------------------------- 分類・タグ
 

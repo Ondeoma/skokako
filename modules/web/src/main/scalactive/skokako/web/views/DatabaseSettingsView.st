@@ -7,20 +7,13 @@ import org.scalajs.dom
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // データベースの設定（データベースの管理者）: 名前・公開範囲（だれが見られ、だれが書けるか）・独自のドメイン・分類・タグ・取り込み.
-// 公開範囲の相手は、ユーザー（IdP の利用者から探す）か IdP のグループ（ログインした人の所属から候補を出す. 名前を直接入れてもよい）.
 case class Props(slug: String)
 
 case class State(cfg: RV[Option[DatabaseSettingsDto]] = RV(None), name: RV[String] = RV(""), slug: RV[String] = RV(""),
                  desc: RV[String] = RV(""), vis: RV[String] = RV(Visibility.Restricted), access: RV[List[AccessDto]] = RV(Nil),
                  domains: RV[String] = RV(""), saved: RV[String] = RV(""), save: ActionState = useAction(),
-                 userOpts: RV[List[Opt]] = RV(Nil), groupOpts: RV[List[Opt]] = RV(Nil), groupName: RV[String] = RV(""),
-                 role: RV[String] = RV(Role.Viewer),
                  cats: RV[List[CategoryDto]] = RV(Nil), tags: RV[List[TagDto]] = RV(Nil),
-                 file: RV[Option[dom.File]] = RV(None), check: RV[Option[ImportResultDto]] = RV(None), importing: ActionState = useAction()) {
-  // Combo に渡す候補. 描画のたびに作ると、候補が届くたびに Combo が作り直されて入力した文字が消えるので、ここで1回だけ作る
-  val userLive: CRV[List[Opt]] = userOpts.mapC(identity)
-  val groupLive: CRV[List[Opt]] = groupOpts.mapC(identity)
-}
+                 file: RV[Option[dom.File]] = RV(None), check: RV[Option[ImportResultDto]] = RV(None), importing: ActionState = useAction())
 
 def initState() = State()
 
@@ -56,31 +49,6 @@ def save(s: State, props: Props): Unit =
     show(s, c); Toasts.show("保存しました")
     if (c.database.slug != props.slug) Router.replace(Paths.settings(c.database.slug))
   }
-
-// ---------------------------------------------------------------- 公開範囲の相手
-
-def findUsers(s: State, q: String): Unit =
-  Api.users(q).foreach(us => s.userOpts := Opt.people(us.map(Fmt.person)))
-
-def findGroups(s: State, q: String): Unit = {
-  s.groupName := q
-  Api.groups(q).foreach(gs => s.groupOpts := Opt.names(gs))
-}
-
-def addAccess(s: State, kind: String, principal: String, label: String, avatar: Option[String] = None): Unit =
-  if (principal.trim.nonEmpty && !s.access.v.exists(a => a.kind == kind && a.principal == principal))
-    s.access := s.access.v :+ AccessDto(kind, principal.trim, label.trim, s.role.v, avatar)
-
-def addUser(s: State, id: String): Unit =
-  s.userOpts.v.find(_.value == id).foreach(o => addAccess(s, PrincipalKind.User, id, o.label, o.user.flatMap(_.avatarUrl)))
-
-def addGroup(s: State, name: String): Unit = addAccess(s, PrincipalKind.Group, name, name)
-
-def setRole(s: State, a: AccessDto, role: String): Unit =
-  s.access := s.access.v.map(x => if (x.kind == a.kind && x.principal == a.principal) x.copy(role = role) else x)
-
-def removeAccess(s: State, a: AccessDto): Unit =
-  s.access := s.access.v.filterNot(x => x.kind == a.kind && x.principal == a.principal)
 
 // ---------------------------------------------------------------- 分類・タグ
 
@@ -147,8 +115,6 @@ def removeDb(s: State, props: Props): Unit =
     else Toasts.show("URL の名前が違います", error = true)
   }
 
-def visOpts: List[(String, String)] = Visibility.all.map(v => v -> Visibility.label(v))
-def roleOpts: List[(String, String)] = Role.all.map(r => r -> Role.label(r))
 def loaded(s: State) = s.cfg.mapC(_.isDefined)
 def canImport(s: State) = s.check.mapC(_.exists(r => r.errors.isEmpty && (r.created + r.updated) > 0))
 def checks(s: State) = s.check.mapC(_.toList)
@@ -172,31 +138,7 @@ def embedCode(props: Props): String =
 
       <section class="panel">
         <h2>公開範囲</h2>
-        <div class="field"><span>だれが見られるか</span>
-          <div class="chips">
-            <button v-for="v in visOpts" :class='s.vis.mapC(x => if (x == v._1) "chip active" else "chip")' @click="s.vis := v._1">{{ v._2 }}</button>
-          </div>
-        </div>
-        <p class="muted small">下の相手には、公開範囲にかかわらず役割の権利があります（閲覧: 見る、編集: QA を書く、管理: この設定も変える）。システムの管理者は、すべてのデータベースの管理者です。</p>
-        <table class="list">
-          <tbody>
-            <tr v-for="a in s.access" :key="a.kind + a.principal">
-              <td class="who">
-                <Avatar v-if="a.kind == PrincipalKind.User" :user="Some(Person(a.principal, a.label, a.avatarUrl))" :size="22" />
-                <span v-else class="grp">👥</span>
-                <span>{{ a.label }}</span>
-              </td>
-              <td><select :value="a.role" @change="setRole(s, a, Dom.value(event))"><option v-for="r in roleOpts" :value="r._1" :selected="r._1 == a.role">{{ r._2 }}</option></select></td>
-              <td class="right"><button class="ghost small danger" @click="removeAccess(s, a)">外す</button></td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="row add">
-          <select v-model="s.role"><option v-for="r in roleOpts" :value="r._1">{{ r._2 }}</option></select>
-          <div class="grow"><Combo :live="Some(s.userLive)" :keep="false" :filter="false" :onQuery="q => findUsers(s, q)" :onChange="v => addUser(s, v)" placeholder="ユーザーを加える…" /></div>
-          <div class="grow"><Combo :live="Some(s.groupLive)" :keep="false" :filter="false" :onQuery="q => findGroups(s, q)" :onChange="v => addGroup(s, v)" placeholder="グループを加える…" /></div>
-          <button class="small" title="入力したグループの名前をそのまま加える" @click="addGroup(s, s.groupName.v)">名前で加える</button>
-        </div>
+        <AccessEditor :vis="s.vis" :access="s.access" />
       </section>
 
       <section class="panel">
@@ -269,10 +211,6 @@ def embedCode(props: Props): String =
 
 <style scoped>
 .crumbs { margin-bottom: .6rem; }
-.who { display: flex; align-items: center; gap: .4rem; }
-.grp { width: 22px; text-align: center; }
-.add { margin-top: .6rem; flex-wrap: wrap; }
-.add .grow { min-width: 200px; }
 .item { padding: .3rem 0; border-top: 1px solid var(--line); }
 .swatch { width: 1.1rem; height: 1.1rem; padding: 0; border-radius: 50%; border: 1px solid var(--line); }
 .bar { position: sticky; bottom: 0; background: var(--bg); padding: .7rem 0; border-top: 1px solid var(--line); margin-bottom: 1rem; z-index: 5; }

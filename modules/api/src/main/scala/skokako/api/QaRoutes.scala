@@ -29,6 +29,9 @@ final class QaRoutes(svc: QaService,
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "api" / "site" => getSite(req)
     case req @ GET -> Root / "api" / "groups" => getGroups(req)
+    case req @ GET -> Root / "api" / "admin" / "databases" => getAdminDatabases(req)
+    case req @ GET -> Root / "api" / "admin" / "databases" / DbSeg(db) / "access" => getAdminAccess(req, db)
+    case req @ PUT -> Root / "api" / "admin" / "databases" / DbSeg(db) / "access" => putAdminAccess(req, db)
     case req @ GET -> Root / "api" / "databases" => getDatabases(req)
     case req @ POST -> Root / "api" / "databases" => postDatabase(req)
     case req @ GET -> Root / "api" / "search" => getSearchAll(req)
@@ -74,6 +77,15 @@ final class QaRoutes(svc: QaService,
         err(ErrorCode.DatabaseManagerOnly)
       )
     )
+
+  private def getAdminDatabases(req: Request[IO]): IO[Response[IO]] =
+    admin(req)(s => svc.adminList(s).flatMap(Ok(_)))
+
+  private def getAdminAccess(req: Request[IO], db: String): IO[Response[IO]] =
+    admin(req)(s => okJson(svc.adminAccess(db, s)))
+
+  private def putAdminAccess(req: Request[IO], db: String): IO[Response[IO]] =
+    admin(req)(s => body[DatabaseAccessReq](req)(r => okJson(svc.adminUpdateAccess(db, r, s))))
 
   private def getDatabases(req: Request[IO]): IO[Response[IO]] =
     viewer(req)(who => svc.list(who).flatMap(Ok(_)))

@@ -403,7 +403,55 @@ class ApiSpec extends DbSuite {
     } yield ()
   }
 
-  withDb("管理の操作: write のキーでは、データベースの作成・設定の変更・削除ができない。管理者でも admin スコープの無いキーは全データベースの manager にならない") { xa =>
+  withDb("システム管理者にも、許されていないデータベースは見えない。管理画面の API で公開範囲を変えると見える") { xa =>
+    val e = env(xa)
+    val db = slug()
+    def access(us: (User, String)*) = Some(Json.obj(
+      "visibility" -> "restricted".asJson,
+      "access" -> us.map((u, r) =>
+        Json.obj("kind" -> "user".asJson, "principal" -> u.id.toString.asJson, "role" -> r.asJson)
+      ).asJson
+    ))
+    def visible(j: Json) = j.asArray.toList.flatten.map(_.hcursor).find(_.get[String]("slug").contains(db))
+      .flatMap(_.get[Boolean]("visible").toOption)
+    for {
+      a <- admin(e, "作った管理者"); ka <- key(e, a, AdminScopes)
+      b <- admin(e, "ほかの管理者"); kb <- key(e, b, AdminScopes); kw <- key(e, b)
+      u <- newUser(e.users, "一般の人"); ku <- key(e, u)
+      (c, _) <- call(
+        e,
+        Method.POST,
+        "/api/databases",
+        Some(ka),
+        Some(Json.obj("name" -> "人事".asJson, "slug" -> db.asJson))
+      )
+      _ = assertEquals(c, Status.Created)
+      (_, list) <- call(e, Method.GET, "/api/databases", Some(kb))
+      _ = assert(!list.asArray.toList.flatten.exists(_.hcursor.get[String]("slug").contains(db)))
+      (s1, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
+      (s2, _) <- call(e, Method.GET, s"/api/databases/$db/settings", Some(kb))
+      _ = assertEquals((s1, s2), (Status.NotFound, Status.NotFound))
+      // 管理画面の API は、管理者の画面か admin スコープのキーだけ
+      path = s"/api/admin/databases/$db/access"
+      (n1, _) <- call(e, Method.GET, "/api/admin/databases", Some(ku))
+      (n2, _) <- call(e, Method.PUT, path, Some(kw), access(b -> "viewer"))
+      _ = assertEquals((n1, n2), (Status.Forbidden, Status.Forbidden))
+      (_, all) <- call(e, Method.GET, "/api/admin/databases", Some(kb))
+      _ = assertEquals(visible(all), Some(false))
+      (g, cur) <- call(e, Method.GET, path, Some(kb))
+      _ = assertEquals((g, cur.hcursor.downField("access").values.map(_.size)), (Status.Ok, Some(1)))
+      (p1, _) <- call(e, Method.PUT, path, Some(kb), access(a -> "manager", b -> "viewer"))
+      (s3, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
+      // 加えた役割どおり（閲覧では設定を変えられない）
+      (s4, _) <- call(e, Method.GET, s"/api/databases/$db/settings", Some(kb))
+      _ = assertEquals((p1, s3, s4), (Status.Ok, Status.Ok, Status.Forbidden))
+      _ <- call(e, Method.PUT, path, Some(kb), access(a -> "manager"))
+      (s5, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
+      (s6, _) <- call(e, Method.GET, s"/api/databases/$db", Some(ka))
+    } yield assertEquals((s5, s6), (Status.NotFound, Status.Ok))
+  }
+
+  withDb("管理の操作: write のキーでは、データベースの作成・設定の変更・削除ができない。管理者でも、許されていないデータベースは見えない") { xa =>
     val e = env(xa)
     val (mine, other) = (slug(), slug())
     for {
@@ -427,13 +475,13 @@ class ApiSpec extends DbSuite {
       ).map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-1024")))
       _ <- call(e, Method.DELETE, s"/api/databases/$mine", Some(kw))
         .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SKOKAKO-1024")))
-      // ほかの人が作った限定のデータベースは、admin スコープの無いキーでは見えない
+      // ほかの人が作った限定のデータベースは、システム管理者のどのキーでも見えない
       _ <- call(e, Method.GET, s"/api/databases/$other", Some(kw)).map(r => assertEquals(r._1, Status.NotFound))
-      _ <- call(e, Method.GET, s"/api/databases/$other", Some(ka)).map(r => assertEquals(r._1, Status.Ok))
+      _ <- call(e, Method.GET, s"/api/databases/$other", Some(ka)).map(r => assertEquals(r._1, Status.NotFound))
       // 公開範囲の相手の候補（ユーザー・グループの一覧）は画面からだけ
       _ <- call(e, Method.GET, "/api/users", Some(ka)).map(r => assertEquals(r._1, Status.Forbidden))
       _ <- call(e, Method.GET, "/api/groups", Some(ka)).map(r => assertEquals(r._1, Status.Forbidden))
-      _ <- List(mine, other).traverse_(s => call(e, Method.DELETE, s"/api/databases/$s", Some(ka)))
+      _ <- List(mine -> ka, other -> ko).traverse_((s, k) => call(e, Method.DELETE, s"/api/databases/$s", Some(k)))
     } yield ()
   }
 

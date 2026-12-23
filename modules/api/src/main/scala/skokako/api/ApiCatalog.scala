@@ -53,6 +53,13 @@ object ApiCatalog {
     Endpoint("GET", s"$Db/export.xlsx", "QA を Excel で書き出す（export.csv なら CSV）"),
     Endpoint("POST", s"$Db/import?dryRun=true", "Excel・CSV を取り込む（本文はファイルそのもの. 番号が同じ QA は書き換える. 表に無い列の項目は今の値を残す. 編集者）"),
     Endpoint("GET", "/api/admin/users", "ユーザーの一覧（管理者）"),
+    Endpoint("GET", "/api/admin/databases", "すべてのデータベースの名前と公開範囲（管理者。自分に見えないものも。中身は返さない）"),
+    Endpoint("GET", "/api/admin/databases/{slug}/access", "公開範囲と相手（管理者。自分に見えないものも）"),
+    Endpoint(
+      "PUT",
+      "/api/admin/databases/{slug}/access",
+      "公開範囲と相手を変える {visibility, access: [{kind, principal, role}]}（管理者）"
+    ),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える {isAdmin?, disabled?}（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）")
   )

@@ -162,6 +162,20 @@ final case class DatabaseDto(id: UUID,
 final case class DatabaseSettingsDto(database: DatabaseDto, access: List[AccessDto], domains: List[String])
   derives Encoder.AsObject, Decoder
 
+/** 管理画面のデータベース（自分に見えないものも. people・groups は許した相手の数. visible: 自分も通常の画面で見えるか）. */
+final case class AdminDatabaseDto(id: UUID,
+                                  slug: String,
+                                  name: String,
+                                  visibility: String,
+                                  people: Int,
+                                  groups: Int,
+                                  hasManager: Boolean,
+                                  visible: Boolean) derives Encoder.AsObject, Decoder
+
+/** 公開範囲と、許した相手（管理画面）. */
+final case class DatabaseAccessDto(visibility: String, access: List[AccessDto]) derives Encoder.AsObject, Decoder
+final case class DatabaseAccessReq(visibility: String, access: List[AccessReq]) derives Encoder.AsObject, Decoder
+
 final case class CreateDatabaseReq(name: String,
                                    slug: String,
                                    description: Option[String] = None,
