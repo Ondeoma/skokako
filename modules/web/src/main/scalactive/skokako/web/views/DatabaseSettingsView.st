@@ -16,7 +16,11 @@ case class State(cfg: RV[Option[DatabaseSettingsDto]] = RV(None), name: RV[Strin
                  userOpts: RV[List[Opt]] = RV(Nil), groupOpts: RV[List[Opt]] = RV(Nil), groupName: RV[String] = RV(""),
                  role: RV[String] = RV(Role.Viewer),
                  cats: RV[List[CategoryDto]] = RV(Nil), tags: RV[List[TagDto]] = RV(Nil),
-                 file: RV[Option[dom.File]] = RV(None), check: RV[Option[ImportResultDto]] = RV(None), importing: ActionState = useAction())
+                 file: RV[Option[dom.File]] = RV(None), check: RV[Option[ImportResultDto]] = RV(None), importing: ActionState = useAction()) {
+  // Combo に渡す候補. 描画のたびに作ると、候補が届くたびに Combo が作り直されて入力した文字が消えるので、ここで1回だけ作る
+  val userLive: CRV[List[Opt]] = userOpts.mapC(identity)
+  val groupLive: CRV[List[Opt]] = groupOpts.mapC(identity)
+}
 
 def initState() = State()
 
@@ -189,8 +193,8 @@ def embedCode(props: Props): String =
         </table>
         <div class="row add">
           <select v-model="s.role"><option v-for="r in roleOpts" :value="r._1">{{ r._2 }}</option></select>
-          <div class="grow"><Combo :live="Some(s.userOpts.mapC(identity))" :keep="false" :filter="false" :onQuery="q => findUsers(s, q)" :onChange="v => addUser(s, v)" placeholder="ユーザーを加える…" /></div>
-          <div class="grow"><Combo :live="Some(s.groupOpts.mapC(identity))" :keep="false" :filter="false" :onQuery="q => findGroups(s, q)" :onChange="v => addGroup(s, v)" placeholder="グループを加える…" /></div>
+          <div class="grow"><Combo :live="Some(s.userLive)" :keep="false" :filter="false" :onQuery="q => findUsers(s, q)" :onChange="v => addUser(s, v)" placeholder="ユーザーを加える…" /></div>
+          <div class="grow"><Combo :live="Some(s.groupLive)" :keep="false" :filter="false" :onQuery="q => findGroups(s, q)" :onChange="v => addGroup(s, v)" placeholder="グループを加える…" /></div>
           <button class="small" title="入力したグループの名前をそのまま加える" @click="addGroup(s, s.groupName.v)">名前で加える</button>
         </div>
       </section>
