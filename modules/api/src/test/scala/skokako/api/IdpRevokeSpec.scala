@@ -81,9 +81,9 @@ class IdpRevokeSpec extends DbSuite {
       alive <- e.users.keyAlive(Crypto.sha256(oauth), Instant.now())
       _ = assert(!alive)
       // 管理画面の一覧で分かり、編集できる人の候補には出ない
-      all <- e.users.list(None, includeDisabled = true)
+      all <- e.users.list(u.email, includeDisabled = true)
       _ = assertEquals(all.find(_.id == u.id).map(x => (x.disabled, x.idpRevoked)), Some((false, true)))
-      cands <- e.users.list(None, includeDisabled = false)
+      cands <- e.users.list(u.email, includeDisabled = false)
       _ = assert(!cands.exists(_.id == u.id))
       // 戻す: トークンは消していないので、そのまま使える
       _ <- h.restored(u.sub)
