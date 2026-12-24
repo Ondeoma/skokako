@@ -4,8 +4,6 @@ import skokako.web.parts.*
 import skokako.shared.*
 import io.circe.syntax.*
 
-import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
-
 // 管理（システム管理者）: すべてのデータベースの名前と公開範囲. 自分に見えないものも扱える（QA の中身は出さない）.
 case class State(dbs: RV[List[AdminDatabaseDto]] = RV(Nil), q: RV[String] = RV(""), hiddenOnly: RV[Boolean] = RV(false),
                  editing: RV[Option[AdminDatabaseDto]] = RV(None), vis: RV[String] = RV(Visibility.Restricted),

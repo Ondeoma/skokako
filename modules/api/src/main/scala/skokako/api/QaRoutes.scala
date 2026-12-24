@@ -85,7 +85,7 @@ final class QaRoutes(svc: QaService,
     admin(req)(s => okJson(svc.adminAccess(db, s)))
 
   private def putAdminAccess(req: Request[IO], db: String): IO[Response[IO]] =
-    admin(req)(s => body[DatabaseAccessReq](req)(r => okJson(svc.adminUpdateAccess(db, r, s))))
+    sessionAdmin(req)(s => body[DatabaseAccessReq](req)(r => okJson(svc.adminUpdateAccess(db, r, s))))
 
   private def getDatabases(req: Request[IO]): IO[Response[IO]] =
     viewer(req)(who => svc.list(who).flatMap(Ok(_)))

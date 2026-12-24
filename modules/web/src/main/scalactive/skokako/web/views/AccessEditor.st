@@ -68,7 +68,7 @@ def roleOpts: List[(String, String)] = Role.all.map(r => r -> Role.label(r))
             <span v-else class="grp">👥</span>
             <span>{{ a.label }}</span>
           </td>
-          <td><select :value="a.role" @change="setRole(props, a, Dom.value(event))"><option v-for="r in roleOpts" :value="r._1" :selected="r._1 == a.role">{{ r._2 }}</option></select></td>
+          <td><select :value="a.role" @change="setRole(props, a, event.value)"><option v-for="r in roleOpts" :value="r._1" :selected="r._1 == a.role">{{ r._2 }}</option></select></td>
           <td class="right"><button class="ghost small danger" @click="removeAccess(props, a)">外す</button></td>
         </tr>
       </tbody>

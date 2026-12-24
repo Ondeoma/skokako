@@ -51,6 +51,16 @@ class ApiSpec extends DbSuite {
       res.bodyText.compile.string.map(s => res.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
     )
 
+  /** 画面のセッション（Cookie）で呼ぶ. */
+  private def web(e: Env, u: User, method: Method, path: String, body: Option[Json] = None): IO[(Status, Json)] =
+    new SessionAuth(e.users, cfg).issue(u).flatMap { ck =>
+      val r = Request[IO](method, Uri.unsafeFromString(path)).addCookie(cfg.cookieName, ck.content)
+        .putHeaders("Origin" -> cfg.publicUrl)
+      e.app.run(body.fold(r)(r.withEntity(_))).flatMap(x =>
+        x.bodyText.compile.string.map(s => x.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
+      )
+    }
+
   private def call(e: Env, method: Method, path: String, key: Option[String], body: Option[Json] = None)
     : IO[(Status, Json)] = {
     val r = Request[IO](method, Uri.unsafeFromString(path))
@@ -431,7 +441,7 @@ class ApiSpec extends DbSuite {
       (s1, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
       (s2, _) <- call(e, Method.GET, s"/api/databases/$db/settings", Some(kb))
       _ = assertEquals((s1, s2), (Status.NotFound, Status.NotFound))
-      // 管理画面の API は、管理者の画面か admin スコープのキーだけ
+      // 管理画面の一覧は、管理者の画面か admin スコープのキーだけ. 変えるのは画面だけ（キーで自分を加えて中身を読めない）
       path = s"/api/admin/databases/$db/access"
       (n1, _) <- call(e, Method.GET, "/api/admin/databases", Some(ku))
       (n2, _) <- call(e, Method.PUT, path, Some(kw), access(b -> "viewer"))
@@ -440,12 +450,16 @@ class ApiSpec extends DbSuite {
       _ = assertEquals(visible(all), Some(false))
       (g, cur) <- call(e, Method.GET, path, Some(kb))
       _ = assertEquals((g, cur.hcursor.downField("access").values.map(_.size)), (Status.Ok, Some(1)))
-      (p1, _) <- call(e, Method.PUT, path, Some(kb), access(a -> "manager", b -> "viewer"))
+      (k1, kj) <- call(e, Method.PUT, path, Some(kb), access(a -> "manager", b -> "viewer"))
+      _ = assertEquals((k1, kj.hcursor.get[String]("code")), (Status.Forbidden, Right("SKOKAKO-1017")))
+      (n3, _) <- web(e, u, Method.PUT, path, access(u -> "viewer"))
+      _ = assertEquals(n3, Status.Forbidden)
+      (p1, _) <- web(e, b, Method.PUT, path, access(a -> "manager", b -> "viewer"))
       (s3, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
       // 加えた役割どおり（閲覧では設定を変えられない）
       (s4, _) <- call(e, Method.GET, s"/api/databases/$db/settings", Some(kb))
       _ = assertEquals((p1, s3, s4), (Status.Ok, Status.Ok, Status.Forbidden))
-      _ <- call(e, Method.PUT, path, Some(kb), access(a -> "manager"))
+      _ <- web(e, b, Method.PUT, path, access(a -> "manager"))
       (s5, _) <- call(e, Method.GET, s"/api/databases/$db", Some(kb))
       (s6, _) <- call(e, Method.GET, s"/api/databases/$db", Some(ka))
     } yield assertEquals((s5, s6), (Status.NotFound, Status.Ok))

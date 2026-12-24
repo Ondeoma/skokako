@@ -132,7 +132,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' skokako.app.Main
 |---|---|
 | `GET /api/databases`・`POST /api/databases` | 見られるデータベースの一覧・作成（管理者。画面か admin スコープのキー） |
 | `GET /api/search?q=&limit=` | 見られるデータベースをまとめて探す（公開した QA だけ） |
-| `GET /api/admin/databases`・`GET`・`PUT /api/admin/databases/{slug}/access` | すべてのデータベースの名前と公開範囲（管理者。自分に見えないものも。QA は返さない） |
+| `GET /api/admin/databases`・`GET`・`PUT /api/admin/databases/{slug}/access` | すべてのデータベースの名前と公開範囲（管理者。自分に見えないものも。QA は返さない。変更は画面からだけ） |
 | `GET`・`PATCH /api/databases/{slug}/settings` | 設定（公開範囲・相手・ドメイン。データベースの管理者。変更とデータベースの削除は画面か admin スコープのキー） |
 | `GET /api/databases/{slug}/search?q=&category=&tag=` | QA を探す（ゲストも、公開範囲に応じて） |
 | `POST /api/databases/{slug}/entries`・`GET`・`PUT`・`DELETE …/entries/{ID}` | QA の作成・読み出し・変更・削除 |

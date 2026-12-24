@@ -1,6 +1,5 @@
 <script lang="scala">
 import skokako.web.*
-import skokako.web.parts.*
 import skokako.shared.*
 import org.scalajs.dom
 

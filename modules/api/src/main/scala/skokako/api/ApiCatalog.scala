@@ -58,7 +58,7 @@ object ApiCatalog {
     Endpoint(
       "PUT",
       "/api/admin/databases/{slug}/access",
-      "公開範囲と相手を変える {visibility, access: [{kind, principal, role}]}（管理者）"
+      "公開範囲と相手を変える {visibility, access: [{kind, principal, role}]}（管理者の画面からだけ。API キー・トークンでは使えない）"
     ),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える {isAdmin?, disabled?}（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）")
