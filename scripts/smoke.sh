@@ -2,6 +2,8 @@
 # 開発環境（DEV_LOGIN=true）で API を一通り呼ぶ確認用スクリプト。使い方: scripts/smoke.sh [BASE_URL]
 set -euo pipefail
 B=${1:-http://localhost:8136}
+# sbirds-lib の CSRF は、Cookie 付きで出どころのヘッダーが無い POST を断る. 画面からの要求と同じく Sec-Fetch-Site を付ける
+curl() { command curl -H 'Sec-Fetch-Site: same-origin' "$@"; }
 J=$(mktemp -d)
 CA="$J/a" CB="$J/b" CG="$J/g"
 req() { # cookie method path [json]
@@ -24,7 +26,7 @@ echo "== 公開にする";       req $CA PATCH /api/databases/$S/settings '{"vis
 echo "== ゲストが探す";      req $CG GET "/api/databases/$S/search?q=$(enc 'コウツウヒ 精算')" | jqv "(d['total'], [e['internalNote'] for e in d['exact'] + d['fuzzy'] + d['loose']])"
                           req $CG GET "/api/databases/$S/search?q=$(enc '精算申請')" | jqv "[(len(d['exact']), len(d['fuzzy']), len(d['loose']))]"
 echo "== 編集者は下書きも";   req $CA GET "/api/databases/$S/search?status=draft" | jqv "d['total']"
-echo "== 書き出し";         req $CG GET /api/databases/$S/export.csv | head -2
+echo "== 書き出し";         req $CG GET /api/databases/$S/export.csv | sed -n 1,2p
 echo "== 取り込み（確かめ）";  printf '番号,分類,質問1,回答,タグ1\n1,経費,交通費は？,取り込みで変えた,よくある\n,勤怠,残業の申請は？,上長の承認をもらいます,\n' > "$J/in.csv"
                           curl -sS -b $CA -X POST --data-binary @"$J/in.csv" "$B/api/databases/$S/import?dryRun=true" | jqv "(d['created'], d['updated'], d['dryRun'])"
 echo "== 取り込み";         curl -sS -b $CA -X POST --data-binary @"$J/in.csv" "$B/api/databases/$S/import" | jqv "(d['created'], d['updated'], d['dryRun'])"
