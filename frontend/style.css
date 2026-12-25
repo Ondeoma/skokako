@@ -2,7 +2,7 @@
 :root {
   --bg: #ffffff;
   --fg: #1e293b;
-  --muted: #64748b;
+  --muted: #475569;
   --line: #e2e8f0;
   --side: #f5f8fc;
   --hover: #edf3fa;
@@ -23,44 +23,44 @@
 /* 手動の切り替え（data-theme）がなければ OS の設定に従う */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #10161f;
+    --bg: #0b1017;
     --fg: #e2e8f0;
-    --muted: #94a3b8;
-    --line: #2a3646;
-    --side: #141c27;
-    --hover: #1c2634;
+    --muted: #b4c0d0;
+    --line: #273240;
+    --side: #0f151e;
+    --hover: #18212d;
     --accent: #6FA4E8;
     --accent-weak: rgba(111, 164, 232, .18);
     --danger: #f87171;
     --ok: #4ade80;
     --warn: #fbbf24;
-    --col: #121a24;
-    --card: #17202c;
+    --col: #0e141d;
+    --card: #131a24;
     --shadow: 0 4px 18px rgba(0, 0, 0, .45);
     color-scheme: dark;
-    --surface: #1a2c2c;
-    --code-bg: #0a1020;
+    --surface: #161f2b;
+    --code-bg: #060a14;
     --code-line: #2e3d57;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #10161f;
+  --bg: #0b1017;
   --fg: #e2e8f0;
-  --muted: #94a3b8;
-  --line: #2a3646;
-  --side: #141c27;
-  --hover: #1c2634;
+  --muted: #b4c0d0;
+  --line: #273240;
+  --side: #0f151e;
+  --hover: #18212d;
   --accent: #6FA4E8;
   --accent-weak: rgba(111, 164, 232, .18);
   --danger: #f87171;
   --ok: #4ade80;
   --warn: #fbbf24;
-  --col: #121a24;
-  --card: #17202c;
+  --col: #0e141d;
+  --card: #131a24;
   --shadow: 0 4px 18px rgba(0, 0, 0, .45);
   color-scheme: dark;
-  --surface: #1a2c2c;
-  --code-bg: #0a1020;
+  --surface: #161f2b;
+  --code-bg: #060a14;
   --code-line: #2e3d57;
 }
 
@@ -86,6 +86,8 @@ button, .btn {
 }
 button:hover, .btn:hover { background: var(--hover); text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
+/* 入力欄の案内の字（既定の色は暗い地で読みにくい） */
+::placeholder { color: var(--muted); opacity: .85; }
 button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.primary:hover { filter: brightness(1.08); }
 button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
