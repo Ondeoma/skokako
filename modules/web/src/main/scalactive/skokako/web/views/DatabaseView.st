@@ -223,7 +223,7 @@ def dbs(s: State) = s.db.mapC(_.toList)
 .q .copy { flex-shrink: 0; }
 .mark { flex: none; width: 1.6rem; height: 1.6rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
   font-weight: 800; font-size: .85rem; background: var(--surface); border: 2px solid var(--accent); color: var(--accent); }
-.mark.ans { background: var(--accent); color: #fff; }
+.mark.ans { background: var(--accent); color: var(--on-accent); }
 .alt { margin-top: .15rem; }
 .a { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
 .top { align-items: flex-start; }
