@@ -186,7 +186,7 @@ def dbName(s: State) = s.db.mapC(_.map(_.name).getOrElse(""))
           <Avatar :user="r.actor.map(Fmt.person)" :size="20" />
           <span>{{ r.actor.map(_.name).getOrElse("（不明）") }}</span>
           <span class="badge">{{ actionLabel(r.action) }}</span>
-          <span class="muted grow">{{ Fmt.dateTime(r.at) }}</span>
+          <span class="muted grow" :title="Fmt.dateTime(r.at)">{{ Fmt.at(r.at) }}</span>
           <button v-if="r.snapshot.isDefined" class="ghost small" @click="restore(s, r)">この版を入れる</button>
         </div>
       </section>

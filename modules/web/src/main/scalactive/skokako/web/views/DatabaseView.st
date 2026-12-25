@@ -185,7 +185,7 @@ def dbs(s: State) = s.db.mapC(_.toList)
               <span v-if="e.category.isDefined" class="badge">{{ e.category.map(_.name).getOrElse("") }}</span>
               <span v-for="t in e.tags" class="tag" :style="Fmt.tagStyle(t)">{{ t.name }}</span>
               <span class="grow"></span>
-              <span class="muted" :title="stamps(e)">No.{{ e.no }}・最終更新 {{ Fmt.dateTime(e.updatedAt) }}</span>
+              <span class="muted" :title="stamps(e)">No.{{ e.no }}・最終更新 {{ Fmt.at(e.updatedAt) }}</span>
               <button class="ghost small" @click="copyLink(props, e)">リンク</button>
               <a v-if="canEdit(s)" class="btn small" :href="Paths.entry(props.slug, e.id)" @click.prevent="Router.go(Paths.entry(props.slug, e.id))">編集</a>
             </div>
